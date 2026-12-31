@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fetch 2Y weekly market history, FX rates, and metrics from Yahoo Finance into market-data.json."""
+import concurrent.futures
 import datetime as dt
 import json
 import math
@@ -205,24 +206,18 @@ def main():
             seen.add(sym)
             all_symbols.append(sym)
 
-    ok = 0
-    failed = []
-    for sym in all_symbols:
+    def process_symbol(sym: str):
         try:
             res, actual_sym = fetch_chart_with_fallback(sym, range_str="2y", interval="1d")
             if not res:
-                failed.append(sym)
-                print(f"SKIP {sym}: no result")
-                continue
+                return sym, None, f"SKIP {sym}: no result"
             meta = res.get("meta") or {}
             points = extract_points(res)
             price = meta.get("regularMarketPrice")
             if not isinstance(price, (int, float)) or price <= 0:
                 price = points[-1][1] if points else None
             if not price or not points:
-                failed.append(sym)
-                print(f"SKIP {sym}: no price")
-                continue
+                return sym, None, f"SKIP {sym}: no price"
 
             raw_currency = meta.get("currency") or ""
             is_pence = raw_currency in ("GBp", "GBX") or raw_currency.upper() == "GBX"
@@ -233,7 +228,6 @@ def main():
                 points = [(ts, round(c * scale, 4)) for ts, c in points]
                 price = float(price) * scale
 
-            # Downsample daily closes into weekly buckets while preserving exact latest price & daily stats
             now_ts = int(meta.get("regularMarketTime") or points[-1][0])
             series_map = {}
             for ts, c in points:
@@ -242,7 +236,6 @@ def main():
             ordered_dates = sorted(series_map.keys())
             series = [[d, series_map[d]] for d in ordered_dates[-108:]]
 
-            # Compute weekly-sampled points for consistent annualized volatility
             weekly_points = []
             for d in ordered_dates:
                 dt_obj = dt.datetime.fromisoformat(d).replace(tzinfo=dt.timezone.utc)
@@ -251,7 +244,6 @@ def main():
             if is_pence and isinstance(meta_scaled.get("previousClose"), (int, float)):
                 meta_scaled["previousClose"] = meta_scaled["previousClose"] * scale
             stats = compute_stats(points, float(price), meta_scaled)
-            # Use weekly volatility for cleaner noise filtering
             one_year_w = [c for ts, c in weekly_points if ts >= weekly_points[-1][0] - 365 * 86400]
             if len(one_year_w) >= 8:
                 wrets = [(one_year_w[i] / one_year_w[i - 1]) - 1.0 for i in range(1, len(one_year_w)) if one_year_w[i - 1] > 0]
@@ -259,19 +251,27 @@ def main():
                     mean_r = sum(wrets) / len(wrets)
                     var = sum((r - mean_r) ** 2 for r in wrets) / (len(wrets) - 1)
                     stats["vol1y"] = round(math.sqrt(var) * math.sqrt(52) * 100.0, 2)
-            assets_out[sym] = {
+            record = {
                 "price": round(float(price), 4),
                 "currency": norm_currency,
                 "exchange": meta.get("exchangeName") or "",
                 "stats": stats,
                 "series": series,
             }
-            ok += 1
-            print(f"OK {sym}: {price} {meta.get('currency')} (1Y={stats.get('r1y')}%)")
+            return sym, record, f"OK {sym}: {round(float(price), 3)} {norm_currency} (1Y={stats.get('r1y')}%)"
         except Exception as exc:
-            failed.append(sym)
-            print(f"ERR {sym}: {exc}")
-        time.sleep(0.08)
+            return sym, None, f"ERR {sym}: {exc}"
+
+    ok = 0
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for sym, record, msg in pool.map(process_symbol, all_symbols):
+            print(msg)
+            if record:
+                assets_out[sym.upper()] = record
+                ok += 1
+            else:
+                failed.append(sym)
 
     now = dt.datetime.now(dt.timezone.utc)
     payload = {

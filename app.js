@@ -1484,7 +1484,7 @@
     const el = document.getElementById("view-discover");
     const p = computePortfolio();
     const sectors = ["Todos", ...new Set(universe.map((a) => a.sector))];
-    const regions = ["Todas", "EEUU", "Europa", "España", "Global", "Asia"];
+    const regions = ["Todas", "EEUU", "Europa", "España", "China", "Asia", "Global"];
     const styles = ["Todos", "Calidad", "Growth", "Value", "Dividendo", "Defensivo", "Jajas"];
 
     const enriched = universe.map((a) => {
@@ -2609,6 +2609,110 @@
     };
   }
 
+  // ==================== PER-ASSET EXCEL / CSV VAULT (IndexedDB) ====================
+  const EXCEL_DB_NAME = "carteralab_excel_vault_v1";
+  const EXCEL_STORE = "files";
+  let xlsxLoadPromise = null;
+  let excelCounts = {};
+
+  function openExcelDB() {
+    return new Promise((resolve, reject) => {
+      if (!("indexedDB" in window)) return reject(new Error("IndexedDB no disponible"));
+      const req = indexedDB.open(EXCEL_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(EXCEL_STORE)) {
+          const st = db.createObjectStore(EXCEL_STORE, { keyPath: "id" });
+          st.createIndex("by_ticker", "ticker", { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function excelSaveFile(ticker, file) {
+    const buf = await file.arrayBuffer();
+    const db = await openExcelDB();
+    const rec = {
+      id: "xl_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+      ticker: String(ticker).toUpperCase(),
+      name: file.name,
+      type: file.type || "application/octet-stream",
+      size: file.size || buf.byteLength,
+      uploadedAt: new Date().toISOString(),
+      data: buf
+    };
+    await new Promise((res, rej) => {
+      const tx = db.transaction(EXCEL_STORE, "readwrite");
+      tx.objectStore(EXCEL_STORE).put(rec);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+    await refreshExcelCounts();
+    return rec;
+  }
+
+  async function excelListByTicker(ticker) {
+    try {
+      const db = await openExcelDB();
+      const sym = String(ticker).toUpperCase();
+      return await new Promise((res, rej) => {
+        const tx = db.transaction(EXCEL_STORE, "readonly");
+        const idx = tx.objectStore(EXCEL_STORE).index("by_ticker");
+        const req = idx.getAll(sym);
+        req.onsuccess = () => res((req.result || []).sort((a, b) => (b.uploadedAt || "").localeCompare(a.uploadedAt || "")));
+        req.onerror = () => rej(req.error);
+      });
+    } catch (_) { return []; }
+  }
+
+  async function excelDeleteFile(id) {
+    const db = await openExcelDB();
+    await new Promise((res, rej) => {
+      const tx = db.transaction(EXCEL_STORE, "readwrite");
+      tx.objectStore(EXCEL_STORE).delete(id);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+    await refreshExcelCounts();
+  }
+
+  async function refreshExcelCounts() {
+    try {
+      const db = await openExcelDB();
+      const all = await new Promise((res, rej) => {
+        const tx = db.transaction(EXCEL_STORE, "readonly");
+        const req = tx.objectStore(EXCEL_STORE).getAll();
+        req.onsuccess = () => res(req.result || []);
+        req.onerror = () => rej(req.error);
+      });
+      const counts = {};
+      all.forEach((f) => { counts[f.ticker] = (counts[f.ticker] || 0) + 1; });
+      excelCounts = counts;
+    } catch (_) { excelCounts = {}; }
+  }
+
+  function loadSheetJS() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    if (xlsxLoadPromise) return xlsxLoadPromise;
+    xlsxLoadPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
+      s.onload = () => resolve(window.XLSX);
+      s.onerror = () => { xlsxLoadPromise = null; reject(new Error("No se pudo cargar el lector Excel")); };
+      document.head.appendChild(s);
+    });
+    return xlsxLoadPromise;
+  }
+
+  function fmtBytes(b) {
+    if (!Number.isFinite(b)) return "";
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
   /* ==================== MODALS ==================== */
   function openAssetModal(ticker) {
     const sym = String(ticker || "").toUpperCase();
@@ -2678,7 +2782,135 @@
           `).join("")}
         </div>
       ` : ""}
+
+      <div class="divider"></div>
+      <div class="flex-between mb-12">
+        <div>
+          <div class="card-title">📊 Archivos Excel / Análisis (${esc(sym)})</div>
+          <div class="card-subtitle">Guarda los Excels de análisis (ej. preparados con Gemini) solo en tu navegador.</div>
+        </div>
+        <div>
+          <input type="file" id="am-excel-input" class="sr-file-input" accept=".xlsx,.xls,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain" multiple/>
+          <label for="am-excel-input" class="btn-secondary" style="cursor:pointer">📎 Subir Excel / CSV</label>
+        </div>
+      </div>
+      <div id="am-excel-list" class="muted-box">Cargando archivos guardados...</div>
+      <div id="am-excel-preview" class="mt-12"></div>
     `;
+
+    // Wire per-asset Excel attachments
+    const exInput = document.getElementById("am-excel-input");
+    const exList = document.getElementById("am-excel-list");
+    const exPrev = document.getElementById("am-excel-preview");
+
+    async function renderExcelPreview(rec, sheetIdx = 0) {
+      exPrev.innerHTML = `<div class="muted-box">Abriendo hoja de cálculo...</div>`;
+      try {
+        const lower = (rec.name || "").toLowerCase();
+        let sheetNames = [];
+        let rows = [];
+        if (lower.endsWith(".csv") || lower.endsWith(".txt")) {
+          const text = new TextDecoder("utf-8").decode(rec.data);
+          const lines = text.split(/\r?\n/).filter(Boolean).slice(0, 80);
+          const sep = (lines[0] || "").includes(";") ? ";" : ((lines[0] || "").includes("\t") ? "\t" : ",");
+          rows = lines.map((l) => splitCsvLine(l, sep));
+          sheetNames = ["CSV"];
+        } else {
+          const XLSX = await loadSheetJS();
+          const wb = XLSX.read(rec.data, { type: "array" });
+          sheetNames = wb.SheetNames || [];
+          const target = sheetNames[sheetIdx] || sheetNames[0];
+          const ws = wb.Sheets[target];
+          rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" }).slice(0, 80);
+        }
+        if (!rows.length) {
+          exPrev.innerHTML = `<div class="muted-box">Esa hoja está vacía.</div>`;
+          return;
+        }
+        const maxCols = Math.min(12, Math.max(...rows.map((r) => r.length)));
+        const headerRow = rows[0] || [];
+        const bodyRows = rows.slice(1);
+        exPrev.innerHTML = `
+          <div class="flex-between mb-12">
+            <div class="chips-row">
+              ${sheetNames.map((sn, i) => `<button type="button" class="chip ${i === sheetIdx ? "active" : ""}" data-xlsheet="${i}">${esc(sn)}</button>`).join("")}
+            </div>
+            <button type="button" class="btn-tiny btn-ghost" id="am-xl-close">Cerrar tabla</button>
+          </div>
+          <div class="table-scroll" style="max-height:300px;overflow:auto;border:1px solid var(--separator);border-radius:14px">
+            <table class="data-table">
+              <thead><tr>${Array.from({ length: maxCols }, (_, c) => `<th>${esc(headerRow[c] ?? "")}</th>`).join("")}</tr></thead>
+              <tbody>
+                ${bodyRows.map((r) => `<tr>${Array.from({ length: maxCols }, (_, c) => `<td>${esc(r[c] ?? "")}</td>`).join("")}</tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+          <div class="text-tiny mt-12">Vista previa de <strong>${esc(rec.name)}</strong> (primeras ${Math.min(79, bodyRows.length)} filas).</div>
+        `;
+        exPrev.querySelectorAll("[data-xlsheet]").forEach((b) => b.onclick = () => renderExcelPreview(rec, Number(b.dataset.xlsheet)));
+        document.getElementById("am-xl-close").onclick = () => { exPrev.innerHTML = ""; };
+      } catch (err) {
+        exPrev.innerHTML = `<div class="muted-box">No se pudo previsualizar este archivo (${esc(err?.message || "error")}). Puedes descargarlo igualmente.</div>`;
+      }
+    }
+
+    async function drawExcelFiles() {
+      const files = await excelListByTicker(sym);
+      if (!files.length) {
+        exList.className = "muted-box";
+        exList.innerHTML = `Todavía no hay Excels guardados para <strong>${esc(sym)}</strong>. Cuando tengas la plantilla de análisis, súbela aquí y quedará guardada en tu dispositivo.`;
+        return;
+      }
+      exList.className = "";
+      exList.innerHTML = `<div style="display:flex;flex-direction:column;gap:7px">
+        ${files.map((f) => `
+          <div class="trade-row">
+            <div>
+              <strong>📄 ${esc(f.name)}</strong>
+              <div class="text-tiny">${fmtBytes(f.size)} · ${esc((f.uploadedAt || "").slice(0, 10))}</div>
+            </div>
+            <div class="flex-row">
+              <button type="button" class="btn-tiny btn-ghost" data-xlview="${esc(f.id)}">Ver tabla</button>
+              <button type="button" class="btn-tiny btn-ghost" data-xldl="${esc(f.id)}">Descargar</button>
+              <button type="button" class="btn-danger" data-xldel="${esc(f.id)}" style="padding:5px 10px;font-size:11.5px">Borrar</button>
+            </div>
+          </div>
+        `).join("")}
+      </div>`;
+      exList.querySelectorAll("[data-xlview]").forEach((b) => b.onclick = () => {
+        const rec = files.find((x) => x.id === b.dataset.xlview);
+        if (rec) renderExcelPreview(rec, 0);
+      });
+      exList.querySelectorAll("[data-xldl]").forEach((b) => b.onclick = () => {
+        const rec = files.find((x) => x.id === b.dataset.xldl);
+        if (!rec) return;
+        const blob = new Blob([rec.data], { type: rec.type });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = rec.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      });
+      exList.querySelectorAll("[data-xldel]").forEach((b) => b.onclick = async () => {
+        await excelDeleteFile(b.dataset.xldel);
+        exPrev.innerHTML = "";
+        showToast("Archivo eliminado");
+        drawExcelFiles();
+      });
+    }
+
+    exInput.onchange = async () => {
+      const picked = Array.from(exInput.files || []);
+      if (!picked.length) return;
+      for (const f of picked) {
+        try { await excelSaveFile(sym, f); } catch (_) { showToast("No se pudo guardar " + f.name); }
+      }
+      exInput.value = "";
+      showToast(`${picked.length} archivo${picked.length === 1 ? "" : "s"} guardado${picked.length === 1 ? "" : "s"} en ${sym}`);
+      drawExcelFiles();
+    };
+    drawExcelFiles();
 
     const ser = q?.series || [];
     window.CLCharts.renderLineChart(document.getElementById("am-chart"), {
@@ -2802,6 +3034,7 @@
     }
 
     migrateStateTrades();
+    await refreshExcelCounts();
     applyChrome();
     renderPortfolioView();
   }
