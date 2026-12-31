@@ -338,14 +338,16 @@
         if (pos.shares > 0) {
           const avgCostEur = pos.costEur / pos.shares;
           const soldShares = Math.min(shares, pos.shares);
-          const proceedsEur = fxToEur(soldShares * price, cur) - feeEur;
+          const hasExactEur = Number.isFinite(Number(tr.totalEur)) && Number(tr.totalEur) > 0;
+          const proceedsEur = hasExactEur ? (Number(tr.totalEur) * (soldShares / shares)) : (fxToEur(soldShares * price, cur) - feeEur);
           pos.realizedEur += proceedsEur - avgCostEur * soldShares;
           pos.costEur -= avgCostEur * soldShares;
           pos.shares -= soldShares;
         }
       } else {
         pos.shares += shares;
-        pos.costEur += fxToEur(shares * price, cur) + feeEur;
+        const hasExactEur = Number.isFinite(Number(tr.totalEur)) && Number(tr.totalEur) > 0;
+        pos.costEur += hasExactEur ? Number(tr.totalEur) : (fxToEur(shares * price, cur) + feeEur);
         pos.lastPriceCur = cur;
       }
     });
@@ -1563,11 +1565,13 @@
       "BRK.B": "BRK-B", "BRKB": "BRK-B",
       "VWCE": "VWCE.DE", "IWDA": "IWDA.AS", "SXR8": "SXR8.DE", "EUNL": "EUNL.DE",
       "CSPX": "CSPX.AS", "QDVE": "QDVE.DE", "MEUD": "MEUD.PA", "SGLD": "SGLD.MI",
-      "NOVOB": "NOVO-B.CO", "NOVO.B": "NOVO-B.CO"
+      "NOVOB": "NOVO-B.CO", "NOVO.B": "NOVO-B.CO",
+      "RZ2": "VLTO"
     };
     if (alwaysMap[t]) return alwaysMap[t];
     // Ambiguous tickers that also exist in the US: only map to EU suffix when EUR or company name clearly matches
     const euMap = {
+      "NOV": ["NOV.DE", "novo"],
       "ASML": ["ASML.AS", "asml"],
       "SAP": ["SAP.DE", "sap"],
       "ALV": ["ALV.DE", "allianz"],
@@ -1626,7 +1630,9 @@
       } catch (_) {}
     }
 
-    const lines = cleanText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    // Split concatenated multi-year Trading 212 headers glued onto the end of a line without a newline
+    const normalizedText = cleanText.replace(/([^\r\n])(Action,Time(?:\s*\(UTC\))?,)/g, "$1\n$2");
+    const lines = normalizedText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (!lines.length) return { rows: [], format: "vacío", skipped: 0 };
 
     const first = lines[0];
@@ -1636,47 +1642,64 @@
     const rows = [];
     let skipped = 0;
 
-    // 2) Trading 212 CSV
+    // 2) Trading 212 CSV (supports multiple concatenated yearly headers with differing columns!)
     if (header.includes("action") && header.some((h) => h.includes("no. of shares")) && header.includes("ticker")) {
-      const idx = (pred) => header.findIndex(pred);
-      const iAct = idx((h) => h === "action");
-      const iTime = idx((h) => h === "time" || h === "date");
-      const iTick = idx((h) => h === "ticker");
-      const iName = idx((h) => h === "name");
-      const iShares = idx((h) => h.includes("no. of shares"));
-      const iPrice = idx((h) => h === "price / share");
-      const iCur = idx((h) => h === "currency (price / share)");
-      const iFxFee = idx((h) => h.includes("currency conversion fee"));
-      const iStamp = idx((h) => h.includes("stamp duty"));
-      const iFinra = idx((h) => h.includes("finra"));
+      const buildT212Idx = (hdr) => {
+        const find = (pred) => hdr.findIndex(pred);
+        return {
+          iAct: find((h) => h === "action"),
+          iTime: find((h) => h === "time" || h === "time (utc)" || h === "date"),
+          iTick: find((h) => h === "ticker"),
+          iName: find((h) => h === "name"),
+          iShares: find((h) => h.includes("no. of shares")),
+          iPrice: find((h) => h === "price / share"),
+          iCur: find((h) => h === "currency (price / share)"),
+          iTotal: find((h) => h === "total"),
+          iTotalCur: find((h) => h === "currency (total)"),
+          iFxFee: find((h) => h.includes("currency conversion fee") && !h.includes("currency (")),
+          iStamp: find((h) => h.includes("stamp duty")),
+          iFinra: find((h) => h.includes("finra"))
+        };
+      };
+      let map = buildT212Idx(header);
 
       for (let r = 1; r < lines.length; r++) {
         const cols = splitCsvLine(lines[r], sep);
-        const act = (cols[iAct] || "").toLowerCase();
+        const colLow0 = (cols[0] || "").toLowerCase();
+        // Refresh column mapping when a new year's header appears mid-file
+        if (colLow0 === "action") {
+          map = buildT212Idx(cols.map((h) => h.toLowerCase()));
+          continue;
+        }
+        const act = (cols[map.iAct] || "").toLowerCase();
         const isBuy = act.includes("buy");
         const isSell = act.includes("sell");
         if (!isBuy && !isSell) { skipped++; continue; }
-        const name = iName >= 0 ? cols[iName] : "";
-        const rawCur = (iCur >= 0 ? cols[iCur] : "").trim();
-        const currency = (rawCur || getAssetMeta(cols[iTick]).currency || "EUR").toUpperCase();
-        const ticker = normalizeBrokerTicker(cols[iTick], name, currency);
-        const shares = parseFlexibleNum(cols[iShares]);
-        let price = parseFlexibleNum(cols[iPrice]);
+        const name = map.iName >= 0 ? cols[map.iName] : "";
+        const rawCur = (map.iCur >= 0 ? cols[map.iCur] : "").trim();
+        const currency = (rawCur || getAssetMeta(cols[map.iTick]).currency || "EUR").toUpperCase();
+        const ticker = normalizeBrokerTicker(cols[map.iTick], name, currency);
+        const shares = parseFlexibleNum(cols[map.iShares]);
+        let price = parseFlexibleNum(cols[map.iPrice]);
         let finalCur = currency;
         if (rawCur === "GBp" || currency === "GBX") {
           price = price / 100;
           finalCur = "GBP";
         }
-        const fee = [iFxFee, iStamp, iFinra].reduce((sum, k) => sum + (k >= 0 ? (parseFlexibleNum(cols[k]) || 0) : 0), 0);
+        const totalAmt = map.iTotal >= 0 ? parseFlexibleNum(cols[map.iTotal]) : NaN;
+        const totalCur = (map.iTotalCur >= 0 ? cols[map.iTotalCur] : "").trim().toUpperCase();
+        const totalEur = (totalCur === "EUR" && Number.isFinite(totalAmt) && totalAmt > 0) ? totalAmt : undefined;
+        const fee = [map.iFxFee, map.iStamp, map.iFinra].reduce((sum, k) => sum + (k >= 0 ? (parseFlexibleNum(cols[k]) || 0) : 0), 0);
         if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
           rows.push({
             id: "t" + Math.random().toString(36).slice(2, 9),
             side: isSell ? "sell" : "buy",
             ticker,
-            date: parseFlexibleDate(cols[iTime]),
+            date: parseFlexibleDate(cols[map.iTime]),
             shares,
             price,
             currency: finalCur,
+            totalEur,
             fee: round2(fee) || 0,
             note: "Trading 212"
           });
