@@ -309,13 +309,12 @@
 
   // Compute holdings from trades using weighted average cost
   function computePortfolio() {
-    // Sort chronologically; on the same date always process buys before sells so intraday trades don't drop sells
+    // Sort chronologically; on the same date: buys (0) -> splits (1) -> sells (2)
+    const sideOrder = (s) => (s === "sell" ? 2 : (s === "split" ? 1 : 0));
     const sorted = [...state.trades].sort((a, b) => {
       const dc = (a.date || "").localeCompare(b.date || "");
       if (dc !== 0) return dc;
-      const sa = a.side === "sell" ? 1 : 0;
-      const sb = b.side === "sell" ? 1 : 0;
-      return sa - sb;
+      return sideOrder(a.side) - sideOrder(b.side);
     });
     const book = {};
 
@@ -325,7 +324,18 @@
       const price = Number(tr.price);
       const fee = Number(tr.fee) || 0;
       const cur = (tr.currency || getAssetMeta(sym).currency || "EUR").toUpperCase();
-      if (!sym || !Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price) || price < 0) return;
+      if (!sym) return;
+
+      if (tr.side === "split") {
+        const ratio = Number(tr.ratio || tr.shares);
+        if (book[sym] && Number.isFinite(ratio) && ratio > 0) {
+          book[sym].shares *= ratio;
+          book[sym].trades.push(tr);
+        }
+        return;
+      }
+
+      if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price) || price < 0) return;
 
       if (!book[sym]) {
         book[sym] = { ticker: sym, shares: 0, costEur: 0, realizedEur: 0, trades: [], lastPriceCur: cur };
@@ -510,7 +520,12 @@
     if (!refSeries.length || !state.trades.length) return { dates: [], portVal: [], portPct: [], benchPct: [] };
 
     const dates = refSeries.map((p) => p[0]);
-    const sortedTrades = [...state.trades].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    const sideOrder = (s) => (s === "sell" ? 2 : (s === "split" ? 1 : 0));
+    const sortedTrades = [...state.trades].sort((a, b) => {
+      const dc = (a.date || "").localeCompare(b.date || "");
+      if (dc !== 0) return dc;
+      return sideOrder(a.side) - sideOrder(b.side);
+    });
     const tickers = [...new Set(sortedTrades.map((t) => String(t.ticker || "").toUpperCase()))];
     const priceMaps = {};
     tickers.forEach((t) => {
@@ -561,7 +576,10 @@
         const cur = (tr.currency || getAssetMeta(sym).currency || "EUR").toUpperCase();
         const qty = Number(tr.shares) || 0;
         const pr = Number(tr.price) || 0;
-        if (tr.side === "sell") {
+        if (tr.side === "split") {
+          const ratio = Number(tr.ratio || tr.shares);
+          if (sh[sym] > 0 && Number.isFinite(ratio) && ratio > 0) sh[sym] *= ratio;
+        } else if (tr.side === "sell") {
           const prevSh = sh[sym] || 0;
           if (prevSh > 0) {
             const sold = Math.min(qty, prevSh);
@@ -1762,7 +1780,15 @@
       const price = parseFlexibleNum(parts[3]);
       const currency = (parts[4] || getAssetMeta(ticker).currency || "EUR").toUpperCase();
       const fee = parseFlexibleNum(parts[5]) || 0;
-      const side = (parts[6] || "").toLowerCase().includes("sell") || (parts[6] || "").toLowerCase().includes("vent") ? "sell" : "buy";
+      const sideLow = (parts[6] || "").toLowerCase();
+      const side = sideLow.includes("split") ? "split" : (sideLow.includes("sell") || sideLow.includes("vent") ? "sell" : "buy");
+      if (side === "split") {
+        const ratio = parseFlexibleNum(parts[2]);
+        if (ticker && Number.isFinite(ratio) && ratio > 0) {
+          rows.push({ id: "t" + Math.random().toString(36).slice(2, 9), side: "split", ticker, date, shares: ratio, ratio, price: 0, currency, fee: 0, note: "Split CSV" });
+        } else { skipped++; }
+        return;
+      }
       if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
         rows.push({ id: "t" + Math.random().toString(36).slice(2, 9), side, ticker, date, shares, price, currency, fee, note: "Importado CSV" });
       } else {
@@ -1782,8 +1808,9 @@
     const allSorted = [...state.trades].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
     const uniqueTickers = [...new Set(allSorted.map((t) => String(t.ticker || "").toUpperCase()).filter(Boolean))].sort();
     const uniqueSources = [...new Set(allSorted.map((t) => (t.note || "Manual").trim()).filter(Boolean))].sort();
-    const totalBuysCount = allSorted.filter((t) => t.side !== "sell").length;
+    const totalBuysCount = allSorted.filter((t) => t.side !== "sell" && t.side !== "split").length;
     const totalSellsCount = allSorted.filter((t) => t.side === "sell").length;
+    const totalSplitsCount = allSorted.filter((t) => t.side === "split").length;
 
     el.innerHTML = `
       <div class="grid-2">
@@ -1870,6 +1897,7 @@
           <button class="chip ${tradeFilters.side === "all" ? "active" : ""}" data-hside="all">Todas (${allSorted.length})</button>
           <button class="chip ${tradeFilters.side === "buy" ? "active" : ""}" data-hside="buy">Compras (${totalBuysCount})</button>
           <button class="chip ${tradeFilters.side === "sell" ? "active" : ""}" data-hside="sell">Ventas (${totalSellsCount})</button>
+          ${totalSplitsCount ? `<button class="chip ${tradeFilters.side === "split" ? "active" : ""}" data-hside="split">Splits (${totalSplitsCount})</button>` : ""}
         </div>
 
         <div class="filter-toolbar mb-12">
@@ -2146,8 +2174,9 @@
       const f = tradeFilters;
       const q = f.q.trim().toLowerCase();
       let list = [...state.trades].filter((tr) => {
-        if (f.side === "buy" && tr.side === "sell") return false;
+        if (f.side === "buy" && (tr.side === "sell" || tr.side === "split")) return false;
         if (f.side === "sell" && tr.side !== "sell") return false;
+        if (f.side === "split" && tr.side !== "split") return false;
         if (f.ticker !== "Todos" && String(tr.ticker || "").toUpperCase() !== f.ticker) return false;
         if (f.source !== "Todos" && ((tr.note || "Manual").trim()) !== f.source) return false;
         if (f.from && (tr.date || "") < f.from) return false;
@@ -2170,7 +2199,7 @@
         return (b.date || "").localeCompare(a.date || "");
       });
 
-      const buys = list.filter((t) => t.side !== "sell");
+      const buys = list.filter((t) => t.side !== "sell" && t.side !== "split");
       const sells = list.filter((t) => t.side === "sell");
       const buysEur = buys.reduce((s, t) => s + fxToEur((Number(t.shares) || 0) * (Number(t.price) || 0), t.currency), 0);
       const sellsEur = sells.reduce((s, t) => s + fxToEur((Number(t.shares) || 0) * (Number(t.price) || 0), t.currency), 0);
@@ -2187,22 +2216,31 @@
       const listEl = document.getElementById("hist-list");
       listEl.innerHTML = list.length ? `
         <div style="display:flex;flex-direction:column;gap:8px">
-          ${list.map((tr) => `
+          ${list.map((tr) => {
+            const isSplit = tr.side === "split";
+            const pillCls = isSplit ? "side-split" : (tr.side === "sell" ? "side-sell" : "side-buy");
+            const pillLbl = isSplit ? "Split" : (tr.side === "sell" ? "Venta" : "Compra");
+            const ratioTxt = isSplit ? `×${Number(tr.ratio || tr.shares).toFixed(4).replace(/\.?0+$/, "")}${tr.splitLabel ? ` (${esc(tr.splitLabel)})` : ""}` : "";
+            return `
             <div class="trade-row">
               <div class="flex-row">
-                <button type="button" class="side-pill side-toggle ${tr.side === "sell" ? "side-sell" : "side-buy"}" data-flip-trade="${esc(tr.id)}" title="Toca para cambiar Compra/Venta">${tr.side === "sell" ? "Venta" : "Compra"}</button>
+                ${isSplit
+                  ? `<span class="side-pill ${pillCls}">${pillLbl}</span>`
+                  : `<button type="button" class="side-pill side-toggle ${pillCls}" data-flip-trade="${esc(tr.id)}" title="Toca para cambiar Compra/Venta">${pillLbl}</button>`}
                 <strong style="cursor:pointer" data-open-hist-asset="${esc(tr.ticker)}">${esc(tr.ticker)}</strong>
                 <span class="text-muted">${esc(getAssetMeta(tr.ticker).name)}</span>
                 <span class="text-tiny">${esc(tr.date || "")}</span>
                 ${tr.note ? `<span class="badge badge-neutral">${esc(tr.note)}</span>` : ""}
               </div>
               <div class="trade-row-right">
-                <span class="maskable">${Number(tr.shares).toFixed(tr.shares % 1 ? 3 : 0)} × ${fmtMoney(Number(tr.price), tr.currency || "EUR")}</span>
-                <strong class="maskable">${fmtMoney(eurToDisplay(fxToEur((Number(tr.shares) || 0) * (Number(tr.price) || 0), tr.currency || "EUR")))}</strong>
+                ${isSplit
+                  ? `<strong>Factor ${ratioTxt}</strong>`
+                  : `<span class="maskable">${Number(tr.shares).toFixed(tr.shares % 1 ? 3 : 0)} × ${fmtMoney(Number(tr.price), tr.currency || "EUR")}</span>
+                     <strong class="maskable">${fmtMoney(eurToDisplay(fxToEur((Number(tr.shares) || 0) * (Number(tr.price) || 0), tr.currency || "EUR")))}</strong>`}
                 <button class="btn-danger" data-del-trade="${esc(tr.id)}">Borrar</button>
               </div>
-            </div>
-          `).join("")}
+            </div>`;
+          }).join("")}
         </div>
       ` : `<div class="muted-box">No hay operaciones que coincidan con los filtros elegidos.</div>`;
 
@@ -2265,11 +2303,12 @@
         <div class="seg-control" style="justify-self:start">
           <button type="button" class="seg-btn active" data-side="buy">Compra</button>
           <button type="button" class="seg-btn" data-side="sell">Venta</button>
+          <button type="button" class="seg-btn" data-side="split">Split</button>
         </div>
         <div class="form-grid cols-2">
           <div class="field search-dropdown">
             <label>Empresa o ticker</label>
-            <input id="tf-ticker-${uid}" type="text" value="${esc(prefillTicker || "")}" placeholder="Ej: IWDA.AS, NVDA, ITX.MC" required autocomplete="off"/>
+            <input id="tf-ticker-${uid}" type="text" value="${esc(prefillTicker || "")}" placeholder="Ej: IWDA.AS, NVDA, NKLAQ" required autocomplete="off"/>
             <div class="search-results" id="tf-res-${uid}" hidden></div>
           </div>
           <div class="field">
@@ -2277,32 +2316,50 @@
             <input id="tf-date-${uid}" type="date" value="${today}" required/>
           </div>
         </div>
-        <div class="form-grid cols-3">
-          <div class="field">
-            <label>Acciones / títulos</label>
-            <input id="tf-shares-${uid}" type="number" step="any" min="0.0001" placeholder="Ej: 10" required/>
+
+        <div id="tf-trade-fields-${uid}" class="form-grid">
+          <div class="form-grid cols-3">
+            <div class="field">
+              <label>Acciones / títulos</label>
+              <input id="tf-shares-${uid}" type="number" step="any" min="0.0001" placeholder="Ej: 10" required/>
+            </div>
+            <div class="field">
+              <label>Precio unitario</label>
+              <input id="tf-price-${uid}" type="number" step="any" min="0" value="${q ? q.price.toFixed(2) : ""}" placeholder="Ej: 120.50" required/>
+            </div>
+            <div class="field">
+              <label>Divisa</label>
+              <select id="tf-cur-${uid}">
+                ${["EUR", "USD", "GBP", "CHF", "DKK", "JPY"].map((c) => `<option value="${c}" ${(q?.currency || meta?.currency || "EUR") === c ? "selected" : ""}>${c}</option>`).join("")}
+              </select>
+            </div>
           </div>
-          <div class="field">
-            <label>Precio unitario</label>
-            <input id="tf-price-${uid}" type="number" step="any" min="0" value="${q ? q.price.toFixed(2) : ""}" placeholder="Ej: 120.50" required/>
-          </div>
-          <div class="field">
-            <label>Divisa</label>
-            <select id="tf-cur-${uid}">
-              ${["EUR", "USD", "GBP", "CHF", "DKK", "JPY"].map((c) => `<option value="${c}" ${(q?.currency || meta?.currency || "EUR") === c ? "selected" : ""}>${c}</option>`).join("")}
-            </select>
+          <div class="form-grid cols-2">
+            <div class="field">
+              <label>Comisión (opcional)</label>
+              <input id="tf-fee-${uid}" type="number" step="any" min="0" value="0"/>
+            </div>
+            <div class="field">
+              <label>Nota / motivo (opcional)</label>
+              <input id="tf-note-${uid}" type="text" placeholder="Ej: Aportación mensual"/>
+            </div>
           </div>
         </div>
-        <div class="form-grid cols-2">
-          <div class="field">
-            <label>Comisión (opcional)</label>
-            <input id="tf-fee-${uid}" type="number" step="any" min="0" value="0"/>
+
+        <div id="tf-split-fields-${uid}" class="form-grid" hidden>
+          <div class="form-grid cols-2">
+            <div class="field">
+              <label>Por cada X acc. antiguas...</label>
+              <input id="tf-split-old-${uid}" type="number" step="any" min="0.0001" value="30" placeholder="Ej: 30 (reverse) o 1 (split)"/>
+            </div>
+            <div class="field">
+              <label>...pasan a ser Y acc. nuevas</label>
+              <input id="tf-split-new-${uid}" type="number" step="any" min="0.0001" value="1" placeholder="Ej: 1 (reverse) o 10 (split)"/>
+            </div>
           </div>
-          <div class="field">
-            <label>Nota / motivo (opcional)</label>
-            <input id="tf-note-${uid}" type="text" placeholder="Ej: Aportación mensual"/>
-          </div>
+          <div class="muted-box" id="tf-split-preview-${uid}">Ejemplo: <strong>30 → 1</strong> es un <em>reverse split 1:30</em> (factor ×0.0333) · <strong>1 → 10</strong> es un <em>split 10:1</em> (factor ×10). El importe invertido no cambia.</div>
         </div>
+
         <div class="flex-between">
           <button type="button" class="btn-secondary" id="tf-use-mkt-${uid}">Usar precio actual</button>
           <button type="submit" class="btn-primary">Guardar operación</button>
@@ -2312,15 +2369,42 @@
 
     let side = "buy";
     const form = container.querySelector(`#tf-${uid}`);
+    const tradeFields = document.getElementById(`tf-trade-fields-${uid}`);
+    const splitFields = document.getElementById(`tf-split-fields-${uid}`);
+    const sInput = document.getElementById(`tf-shares-${uid}`);
+    const pInput = document.getElementById(`tf-price-${uid}`);
+    const useMktBtn = document.getElementById(`tf-use-mkt-${uid}`);
+    const spOld = document.getElementById(`tf-split-old-${uid}`);
+    const spNew = document.getElementById(`tf-split-new-${uid}`);
+    const spPrev = document.getElementById(`tf-split-preview-${uid}`);
+
+    const updateSplitPreview = () => {
+      const o = Number(spOld.value);
+      const n = Number(spNew.value);
+      if (o > 0 && n > 0) {
+        const factor = n / o;
+        const kind = factor >= 1 ? "Split" : "Reverse split";
+        spPrev.innerHTML = `<strong>${kind} (${o} → ${n})</strong> · Factor <strong>×${factor.toFixed(6).replace(/\.?0+$/, "")}</strong>. Tu importe invertido total se mantiene intacto.`;
+      }
+    };
+    spOld.oninput = updateSplitPreview;
+    spNew.oninput = updateSplitPreview;
+
     form.querySelectorAll("[data-side]").forEach((b) => {
       b.onclick = () => {
         side = b.dataset.side;
         form.querySelectorAll("[data-side]").forEach((x) => x.classList.toggle("active", x === b));
+        const isSplit = side === "split";
+        tradeFields.hidden = isSplit;
+        splitFields.hidden = !isSplit;
+        useMktBtn.hidden = isSplit;
+        sInput.required = !isSplit;
+        pInput.required = !isSplit;
+        if (isSplit) updateSplitPreview();
       };
     });
 
     const tInput = document.getElementById(`tf-ticker-${uid}`);
-    const pInput = document.getElementById(`tf-price-${uid}`);
     const cSelect = document.getElementById(`tf-cur-${uid}`);
 
     wireAssetSearch(`tf-ticker-${uid}`, `tf-res-${uid}`, (sym) => {
@@ -2346,13 +2430,42 @@
       e.preventDefault();
       const ticker = tInput.value.trim().toUpperCase();
       const date = document.getElementById(`tf-date-${uid}`).value;
-      const shares = Number(document.getElementById(`tf-shares-${uid}`).value);
+      if (!ticker) return;
+
+      if (side === "split") {
+        const oldN = Number(spOld.value);
+        const newN = Number(spNew.value);
+        if (!Number.isFinite(oldN) || oldN <= 0 || !Number.isFinite(newN) || newN <= 0) return;
+        const ratio = newN / oldN;
+        if (state.isDemo) { state.trades = []; state.cashEur = 0; state.isDemo = false; }
+        state.trades.push({
+          id: "t" + Date.now() + Math.random().toString(36).slice(2, 5),
+          side: "split",
+          ticker,
+          date,
+          shares: ratio,
+          ratio,
+          splitLabel: `${oldN} → ${newN}`,
+          price: 0,
+          currency: cSelect.value || "USD",
+          fee: 0,
+          note: newN >= oldN ? `Split ${oldN}:${newN}` : `Reverse split ${oldN}:${newN}`
+        });
+        saveState();
+        applyChrome();
+        closeModals();
+        showToast(`Split guardado: ${ticker} (${oldN} → ${newN})`);
+        renderActiveView();
+        return;
+      }
+
+      const shares = Number(sInput.value);
       const price = Number(pInput.value);
       const currency = cSelect.value;
       const fee = Number(document.getElementById(`tf-fee-${uid}`).value) || 0;
       const note = document.getElementById(`tf-note-${uid}`).value.trim();
 
-      if (!ticker || !Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price)) return;
+      if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price)) return;
 
       // Register custom ticker if unknown
       if (!universeMap[ticker] && !market.assets[ticker]) {
@@ -2440,8 +2553,8 @@
         <div style="display:flex;flex-direction:column;gap:6px">
           ${holding.trades.map((tr) => `
             <div class="trade-row">
-              <span><span class="side-pill ${tr.side === "sell" ? "side-sell" : "side-buy"}">${tr.side === "sell" ? "Venta" : "Compra"}</span> ${esc(tr.date)} ${tr.note ? `· ${esc(tr.note)}` : ""}</span>
-              <strong class="maskable">${tr.shares} × ${fmtMoney(Number(tr.price), tr.currency)}</strong>
+              <span><span class="side-pill ${tr.side === "split" ? "side-split" : (tr.side === "sell" ? "side-sell" : "side-buy")}">${tr.side === "split" ? "Split" : (tr.side === "sell" ? "Venta" : "Compra")}</span> ${esc(tr.date)} ${tr.note ? `· ${esc(tr.note)}` : ""}</span>
+              <strong class="maskable">${tr.side === "split" ? `Factor ×${Number(tr.ratio || tr.shares).toFixed(4).replace(/\.?0+$/, "")}` : `${tr.shares} × ${fmtMoney(Number(tr.price), tr.currency)}`}</strong>
             </div>
           `).join("")}
         </div>

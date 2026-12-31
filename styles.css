@@ -1133,6 +1133,7 @@ body.privacy-mode .maskable {
 }
 .side-buy { background: var(--green-soft); color: var(--green); }
 .side-sell { background: var(--red-soft); color: var(--red); }
+.side-split { background: var(--indigo-soft); color: var(--indigo); }
 
 /* Section headline inside Discover */
 .section-eyebrow {
