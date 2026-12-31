@@ -130,6 +130,36 @@ def week_key(ts: int) -> str:
     return monday.isoformat()
 
 
+EU_FALLBACK_SUFFIXES = (".DE", ".F", ".AS", ".PA", ".MC", ".MI", ".CO", ".L")
+
+
+def fetch_chart_with_fallback(symbol: str, range_str: str = "2y", interval: str = "1d"):
+    """Try exact symbol; if a European secondary ticker isn't found on Yahoo, probe common EU suffixes."""
+    try:
+        res = fetch_chart(symbol, range_str=range_str, interval=interval)
+        if res:
+            return res, symbol
+    except Exception:
+        pass
+    # If symbol ends with .DE, also try Frankfurt .F (and vice-versa)
+    candidates = []
+    if symbol.endswith(".DE"):
+        candidates.append(symbol[:-3] + ".F")
+    elif symbol.endswith(".F"):
+        candidates.append(symbol[:-2] + ".DE")
+    elif "." not in symbol and "=" not in symbol and "^" not in symbol:
+        candidates.extend([symbol + s for s in EU_FALLBACK_SUFFIXES])
+    for cand in candidates:
+        try:
+            res = fetch_chart(cand, range_str=range_str, interval=interval)
+            if res:
+                print(f"FALLBACK {symbol} -> {cand}")
+                return res, cand
+        except Exception:
+            continue
+    return None, symbol
+
+
 def main():
     with open(UNIVERSE_PATH, "r", encoding="utf-8") as f:
         universe = json.load(f)
@@ -179,7 +209,7 @@ def main():
     failed = []
     for sym in all_symbols:
         try:
-            res = fetch_chart(sym, range_str="2y", interval="1d")
+            res, actual_sym = fetch_chart_with_fallback(sym, range_str="2y", interval="1d")
             if not res:
                 failed.append(sym)
                 print(f"SKIP {sym}: no result")

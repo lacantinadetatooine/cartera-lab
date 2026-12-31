@@ -19,11 +19,16 @@
     "NKLAQ": { date: "2024-06-24", ratio: 1 / 30, label: "30 → 1", note: "Reverse split automático 1:30" }
   };
 
+  const EU_SUFFIXES = [".DE", ".F", ".AS", ".PA", ".MC", ".MI", ".CO", ".L"];
+
   function resolveTickerAlias(ticker, currency = "") {
     const t = String(ticker || "").toUpperCase().trim();
     const c = String(currency || "").toUpperCase().trim();
-    if (t === "RZ2") return "VLTO";
     if (t === "BRK.B" || t === "BRKB") return "BRK-B";
+    if (t === "RZ2" && (!c || c === "EUR")) return "RZ2.DE";
+    if (t === "RZ2") return "VLTO";
+    // Restore European Veralto trades that were earlier mapped to VLTO while priced in EUR
+    if (t === "VLTO" && c === "EUR") return "RZ2.DE";
     if (t === "NOV" && (!c || c === "EUR")) return "NOV.DE";
     return t;
   }
@@ -345,6 +350,16 @@
   function getMarketQuote(ticker) {
     const sym = resolveTickerAlias(ticker);
     if (market.assets[sym]) return market.assets[sym];
+    // Secondary exchange fallback (e.g. Xetra .DE / Frankfurt .F / Euronext .AS/.PA)
+    if (!sym.includes(".")) {
+      for (const sfx of EU_SUFFIXES) {
+        if (market.assets[sym + sfx]) return market.assets[sym + sfx];
+      }
+    } else if (sym.endsWith(".DE") && market.assets[sym.slice(0, -3) + ".F"]) {
+      return market.assets[sym.slice(0, -3) + ".F"];
+    } else if (sym.endsWith(".F") && market.assets[sym.slice(0, -2) + ".DE"]) {
+      return market.assets[sym.slice(0, -2) + ".DE"];
+    }
     const c = state.customAssets?.[sym];
     if (c && Number.isFinite(c.manualPrice) && c.manualPrice > 0) {
       return { price: c.manualPrice, currency: c.currency || "EUR", stats: {}, series: [] };
@@ -1682,12 +1697,12 @@
       "BRK.B": "BRK-B", "BRKB": "BRK-B",
       "VWCE": "VWCE.DE", "IWDA": "IWDA.AS", "SXR8": "SXR8.DE", "EUNL": "EUNL.DE",
       "CSPX": "CSPX.AS", "QDVE": "QDVE.DE", "MEUD": "MEUD.PA", "SGLD": "SGLD.MI",
-      "NOVOB": "NOVO-B.CO", "NOVO.B": "NOVO-B.CO",
-      "RZ2": "VLTO"
+      "NOVOB": "NOVO-B.CO", "NOVO.B": "NOVO-B.CO"
     };
     if (alwaysMap[t]) return alwaysMap[t];
     // Ambiguous tickers that also exist in the US: only map to EU suffix when EUR or company name clearly matches
     const euMap = {
+      "RZ2": ["RZ2.DE", "veralto"],
       "NOV": ["NOV.DE", "novo"],
       "ASML": ["ASML.AS", "asml"],
       "SAP": ["SAP.DE", "sap"],
