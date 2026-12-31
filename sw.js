@@ -1,4 +1,4 @@
-const CACHE_NAME = "carteralab-v6";
+const CACHE_NAME = "carteralab-v7";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

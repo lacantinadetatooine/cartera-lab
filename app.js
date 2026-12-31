@@ -8,10 +8,63 @@
   const COLORS = window.CLCharts.PALETTE;
 
   const BENCHMARKS = [
-    { ticker: "IWDA.AS", name: "MSCI World" },
-    { ticker: "SXR8.DE", name: "S&P 500" },
-    { ticker: "QQQ", name: "Nasdaq 100" }
+    { ticker: "ALL", name: "Todos los ETFs" },
+    { ticker: "IWDA.AS", name: "MSCI World", color: "#94A3B8" },
+    { ticker: "SXR8.DE", name: "S&P 500", color: "#F59E0B" },
+    { ticker: "QQQ", name: "Nasdaq 100", color: "#AF52DE" }
   ];
+
+  // Public corporate actions (reverse/forward splits often omitted by broker CSV exports)
+  const KNOWN_CORPORATE_SPLITS = {
+    "NKLAQ": { date: "2024-06-24", ratio: 1 / 30, label: "30 → 1", note: "Reverse split automático 1:30" }
+  };
+
+  function resolveTickerAlias(ticker, currency = "") {
+    const t = String(ticker || "").toUpperCase().trim();
+    const c = String(currency || "").toUpperCase().trim();
+    if (t === "RZ2") return "VLTO";
+    if (t === "BRK.B" || t === "BRKB") return "BRK-B";
+    if (t === "NOV" && (!c || c === "EUR")) return "NOV.DE";
+    return t;
+  }
+
+  function migrateStateTrades() {
+    if (!Array.isArray(state.trades) || !state.trades.length) return false;
+    let changed = false;
+    state.trades.forEach((tr) => {
+      const nextSym = resolveTickerAlias(tr.ticker, tr.currency);
+      if (nextSym !== tr.ticker) {
+        tr.ticker = nextSym;
+        changed = true;
+      }
+    });
+    // Auto-apply well-known corporate splits if pre-split trades exist without a split entry
+    Object.entries(KNOWN_CORPORATE_SPLITS).forEach(([sym, info]) => {
+      const symTrades = state.trades.filter((t) => String(t.ticker || "").toUpperCase() === sym);
+      if (!symTrades.length) return;
+      const hasSplit = symTrades.some((t) => t.side === "split");
+      const hasPre = symTrades.some((t) => t.side === "buy" && (t.date || "") <= info.date);
+      const hasPostSell = symTrades.some((t) => t.side === "sell" && (t.date || "") > info.date);
+      if (!hasSplit && hasPre && hasPostSell) {
+        state.trades.push({
+          id: `auto-split-${sym}`,
+          side: "split",
+          ticker: sym,
+          date: info.date,
+          shares: info.ratio,
+          ratio: info.ratio,
+          splitLabel: info.label,
+          price: 0,
+          currency: "USD",
+          fee: 0,
+          note: info.note
+        });
+        changed = true;
+      }
+    });
+    if (changed) saveState();
+    return changed;
+  }
 
   const SECTOR_COLORS = {
     "Tecnología": "#0A84FF",
@@ -73,7 +126,7 @@
   let currentTab = "portfolio";
   let portRange = "1y";
   let portMode = "pct"; // 'pct' | 'value'
-  let portBench = "IWDA.AS";
+  let portBench = "ALL";
   let donutMode = "holding"; // 'holding' | 'sector' | 'region' | 'type' | 'currency'
   let holdingsSort = "value";
   let compareRange = "1y";
@@ -267,10 +320,10 @@
   }
 
   function getAssetMeta(ticker) {
-    const sym = String(ticker || "").toUpperCase();
+    const sym = resolveTickerAlias(ticker);
     if (universeMap[sym]) return universeMap[sym];
     if (state.customAssets && state.customAssets[sym]) return state.customAssets[sym];
-    const b = BENCHMARKS.find((x) => x.ticker === sym);
+    const b = BENCHMARKS.find((x) => x.ticker === sym && x.ticker !== "ALL");
     if (b) return { ticker: sym, name: b.name, type: "ETF", sector: "Indexado", region: "Global", country: "Global", currency: (market.assets[sym]?.currency || "USD"), style: ["Core"], divYield: 0, pe: null, marketCap: "ETF", tagline: "Índice de referencia.", risk: "Riesgo de mercado general." };
     return {
       ticker: sym,
@@ -290,7 +343,7 @@
   }
 
   function getMarketQuote(ticker) {
-    const sym = String(ticker || "").toUpperCase();
+    const sym = resolveTickerAlias(ticker);
     if (market.assets[sym]) return market.assets[sym];
     const c = state.customAssets?.[sym];
     if (c && Number.isFinite(c.manualPrice) && c.manualPrice > 0) {
@@ -513,11 +566,11 @@
     return wSum > 0 ? cSum / wSum : null;
   }
 
-  // Portfolio historical value curve based on actual trade dates
+  // Portfolio historical value curve (EUR) + Time-Weighted Return (TWR %) vs benchmarks
   function computePortfolioCurve(range) {
     const refTicker = getMarketQuote("IWDA.AS")?.series?.length ? "IWDA.AS" : (Object.keys(market.assets)[0] || "");
     const refSeries = sliceSeries(market.assets[refTicker]?.series || [], range);
-    if (!refSeries.length || !state.trades.length) return { dates: [], portVal: [], portPct: [], benchPct: [] };
+    if (!refSeries.length || !state.trades.length) return { dates: [], portVal: [], portPct: [], benchLines: [] };
 
     const dates = refSeries.map((p) => p[0]);
     const sideOrder = (s) => (s === "sell" ? 2 : (s === "split" ? 1 : 0));
@@ -526,7 +579,7 @@
       if (dc !== 0) return dc;
       return sideOrder(a.side) - sideOrder(b.side);
     });
-    const tickers = [...new Set(sortedTrades.map((t) => String(t.ticker || "").toUpperCase()))];
+    const tickers = [...new Set(sortedTrades.map((t) => resolveTickerAlias(t.ticker, t.currency)))];
     const priceMaps = {};
     tickers.forEach((t) => {
       const s = getMarketQuote(t)?.series || [];
@@ -539,6 +592,7 @@
       const info = priceMaps[t];
       if (!info || !info.series.length) return null;
       if (info.map[date] !== undefined) return info.map[date];
+      if (date < info.series[0][0]) return info.series[0][1];
       let best = info.series[0][1];
       for (let i = 0; i < info.series.length; i++) {
         if (info.series[i][0] <= date) best = info.series[i][1];
@@ -547,35 +601,35 @@
       return best;
     }
 
-    const benchSeries = getMarketQuote(portBench)?.series || [];
-    const benchMap = {};
-    benchSeries.forEach(([d, v]) => { benchMap[d] = v; });
-    function benchOn(date) {
-      if (!benchSeries.length) return null;
-      if (benchMap[date] !== undefined) return benchMap[date];
-      let best = benchSeries[0][1];
-      for (let i = 0; i < benchSeries.length; i++) {
-        if (benchSeries[i][0] <= date) best = benchSeries[i][1];
+    function benchPriceOn(sym, date) {
+      const s = getMarketQuote(sym)?.series || [];
+      if (!s.length) return null;
+      let best = s[0][1];
+      for (let i = 0; i < s.length; i++) {
+        if (s[i][0] <= date) best = s[i][1];
         else break;
       }
       return best;
     }
 
-    // Track current holdings cumulative on each date
-    const portVal = [];
-    const portPct = [];
-    const benchRaw = [];
-    let firstValidIdx = -1;
+    const portValEur = [];
+    const investedArr = [];
+    const flowArr = [];
+    let prevFlowTot = 0;
 
-    dates.forEach((d, idx) => {
+    dates.forEach((d) => {
       const sh = {};
       const costBySym = {};
+      let netFlowEur = 0;
+
       sortedTrades.forEach((tr) => {
         if ((tr.date || "") > d) return;
-        const sym = tr.ticker.toUpperCase();
+        const sym = resolveTickerAlias(tr.ticker, tr.currency);
         const cur = (tr.currency || getAssetMeta(sym).currency || "EUR").toUpperCase();
         const qty = Number(tr.shares) || 0;
         const pr = Number(tr.price) || 0;
+        const hasExactEur = Number.isFinite(Number(tr.totalEur)) && Number(tr.totalEur) > 0;
+
         if (tr.side === "split") {
           const ratio = Number(tr.ratio || tr.shares);
           if (sh[sym] > 0 && Number.isFinite(ratio) && ratio > 0) sh[sym] *= ratio;
@@ -584,40 +638,86 @@
           if (prevSh > 0) {
             const sold = Math.min(qty, prevSh);
             const avgCost = (costBySym[sym] || 0) / prevSh;
+            const procEur = hasExactEur ? (Number(tr.totalEur) * (sold / qty)) : (fxToEur(sold * pr, cur) - fxToEur(Number(tr.fee) || 0, cur));
             costBySym[sym] = Math.max(0, (costBySym[sym] || 0) - avgCost * sold);
             sh[sym] = Math.max(0, prevSh - sold);
+            netFlowEur -= procEur;
           }
         } else {
+          const buyEur = hasExactEur ? Number(tr.totalEur) : fxToEur(qty * pr + (Number(tr.fee) || 0), cur);
           sh[sym] = (sh[sym] || 0) + qty;
-          costBySym[sym] = (costBySym[sym] || 0) + fxToEur(qty * pr + (Number(tr.fee) || 0), cur);
+          costBySym[sym] = (costBySym[sym] || 0) + buyEur;
+          netFlowEur += buyEur;
         }
       });
 
       const invested = Object.values(costBySym).reduce((a, b) => a + b, 0);
       let valEur = 0;
       Object.entries(sh).forEach(([sym, qty]) => {
-        if (qty <= 0) return;
-        const cur = (getMarketQuote(sym)?.currency || getAssetMeta(sym).currency || "EUR").toUpperCase();
+        if (qty <= 1e-6) return;
+        const cur = getMarketQuote(sym)?.currency || getAssetMeta(sym).currency || "EUR";
         const px = priceOn(sym, d);
         if (px) valEur += fxToEur(qty * px, cur);
+        else valEur += costBySym[sym] || 0;
       });
 
-      portVal.push(eurToDisplay(valEur));
-      const pct = invested > 0 ? (valEur / invested - 1) * 100 : null;
-      portPct.push(pct);
-      benchRaw.push(benchOn(d));
-      if (firstValidIdx === -1 && invested > 0 && benchRaw[idx]) firstValidIdx = idx;
+      portValEur.push(valEur);
+      investedArr.push(invested);
+      flowArr.push(netFlowEur - prevFlowTot);
+      prevFlowTot = netFlowEur;
     });
 
-    // Rebase benchmark to match portfolio starting % at firstValidIdx so comparison is fair
-    const baseB = firstValidIdx >= 0 ? benchRaw[firstValidIdx] : benchRaw.find((v) => v > 0);
-    const offsetP = firstValidIdx >= 0 ? (portPct[firstValidIdx] || 0) : 0;
-    const benchPct = benchRaw.map((v, i) => {
-      if (!v || !baseB || (firstValidIdx >= 0 && i < firstValidIdx)) return null;
-      return (v / baseB - 1) * 100 + offsetP;
+    // Time-weighted return indexed to 0% at the first valid date inside the selected range
+    const portPct = [];
+    let twr = 1;
+    let firstValidIdx = -1;
+    for (let i = 0; i < dates.length; i++) {
+      if (portValEur[i] <= 0) {
+        portPct.push(null);
+        continue;
+      }
+      if (firstValidIdx === -1) {
+        firstValidIdx = i;
+        portPct.push(0);
+        continue;
+      }
+      const prevV = portValEur[i - 1];
+      if (prevV > 0) {
+        const weeklyFlow = flowArr[i];
+        // Simple Dietz-style weekly return so deposits don't look like fake profits
+        const denom = prevV + 0.5 * weeklyFlow;
+        const r = denom > 0 ? (portValEur[i] - prevV - weeklyFlow) / denom : 0;
+        if (Number.isFinite(r) && r > -0.6 && r < 0.8) twr *= (1 + r);
+      }
+      portPct.push((twr - 1) * 100);
+    }
+
+    const targets = portBench === "ALL"
+      ? BENCHMARKS.filter((b) => b.ticker !== "ALL")
+      : BENCHMARKS.filter((b) => b.ticker === portBench);
+
+    const benchLines = targets.map((b) => {
+      const startP = firstValidIdx >= 0 ? benchPriceOn(b.ticker, dates[firstValidIdx]) : null;
+      const vals = dates.map((d, i) => {
+        if (firstValidIdx === -1 || i < firstValidIdx || !startP) return null;
+        const px = benchPriceOn(b.ticker, d);
+        return px ? (px / startP - 1) * 100 : null;
+      });
+      return {
+        label: b.name,
+        shortLabel: b.name,
+        values: vals,
+        color: b.color || "#94A3B8",
+        dashed: true
+      };
     });
 
-    return { dates, portVal, portPct, benchPct };
+    return {
+      dates,
+      portVal: portValEur.map((v) => eurToDisplay(v)),
+      portPct,
+      benchLines
+    };
   }
 
   // Compute Portfolio Affinity Match score (0-99) for Discovery
@@ -871,7 +971,7 @@
       <div class="card mt-16">
         <div class="card-header">
           <div>
-            <div class="card-title">Evolución de tu cartera vs ${esc(BENCHMARKS.find((b) => b.ticker === portBench)?.name || portBench)}</div>
+            <div class="card-title">Evolución de tu cartera vs ${portBench === "ALL" ? "ETFs de referencia" : esc(BENCHMARKS.find((b) => b.ticker === portBench)?.name || portBench)}</div>
             <div class="card-subtitle">Calculada con las fechas reales de tus compras${market.isLive ? "" : " (cotizaciones en modo vista previa)"}</div>
           </div>
           <div class="flex-row">
@@ -1017,7 +1117,6 @@
       box.innerHTML = `<div class="muted-box" style="text-align:center">No hay serie histórica suficiente para este periodo.</div>`;
       return;
     }
-    const benchName = BENCHMARKS.find((b) => b.ticker === portBench)?.name || portBench;
     if (portMode === "value") {
       window.CLCharts.renderLineChart(box, {
         labels: curve.dates,
@@ -1032,8 +1131,8 @@
       window.CLCharts.renderLineChart(box, {
         labels: curve.dates,
         series: [
-          { label: "Tu cartera", shortLabel: "Cartera", values: curve.portPct, color: "#0A84FF" },
-          { label: benchName, shortLabel: benchName, values: curve.benchPct, color: "#94A3B8", dashed: true }
+          { label: "Tu cartera (TWR)", shortLabel: "Cartera", values: curve.portPct, color: "#0A84FF" },
+          ...(curve.benchLines || [])
         ],
         fillFirst: true,
         zeroLine: 0,
@@ -2682,6 +2781,7 @@
       navigator.serviceWorker.register("./sw.js").catch(() => {});
     }
 
+    migrateStateTrades();
     applyChrome();
     renderPortfolioView();
   }
