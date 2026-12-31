@@ -79,6 +79,8 @@
   let compareRange = "1y";
   let compareAmount = 1000;
   let discoverFilters = { q: "", sector: "Todos", region: "Todas", style: "Todos", sort: "match", hideOwned: false, onlyWatch: false };
+  let tradeFilters = { side: "all", q: "", ticker: "Todos", source: "Todos", from: "", to: "", sort: "date_desc" };
+  let previewFilters = { side: "all", q: "" };
   let pendingScreenshots = [];
   let lastDeletedTrade = null;
   let toastTimer = null;
@@ -1713,9 +1715,17 @@
   }
 
   /* ==================== TRADES & IMPORT VIEW ==================== */
+  function tradeFingerprint(tr) {
+    return `${String(tr.side || "buy")}|${String(tr.ticker || "").toUpperCase()}|${tr.date || ""}|${Number(tr.shares).toFixed(4)}|${Number(tr.price).toFixed(3)}`;
+  }
+
   function renderTradesView() {
     const el = document.getElementById("view-trades");
-    const sorted = [...state.trades].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const allSorted = [...state.trades].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const uniqueTickers = [...new Set(allSorted.map((t) => String(t.ticker || "").toUpperCase()).filter(Boolean))].sort();
+    const uniqueSources = [...new Set(allSorted.map((t) => (t.note || "Manual").trim()).filter(Boolean))].sort();
+    const totalBuysCount = allSorted.filter((t) => t.side !== "sell").length;
+    const totalSellsCount = allSorted.filter((t) => t.side === "sell").length;
 
     el.innerHTML = `
       <div class="grid-2">
@@ -1764,7 +1774,7 @@
             <button class="btn-secondary" id="btn-load-demo2">Cargar demo</button>
             <button class="btn-danger" id="btn-clear-all">Vaciar cartera</button>
           </div>
-          <div class="text-tiny mt-12" id="upload-feedback">Compatible desde móvil con archivos <strong>.json</strong>, <strong>Trading 212 CSV</strong> y <strong>Revolut CSV</strong>.</div>
+          <div class="text-tiny mt-12" id="upload-feedback">Compatible desde móvil con archivos <strong>.json</strong>, <strong>Trading 212 CSV</strong> y <strong>Revolut CSV</strong>. Todo pasa por vista previa antes de guardarse.</div>
         </div>
       </div>
 
@@ -1772,7 +1782,7 @@
         <div class="card-header">
           <div>
             <div class="card-title">Importar archivo o pegar (Trading 212, Revolut, CSV o JSON)</div>
-            <div class="card-subtitle">Sube el <code>.csv</code> / <code>.json</code> o pega directamente el contenido abajo: detecta formato, compras y ventas automáticamente.</div>
+            <div class="card-subtitle">Sube el <code>.csv</code> / <code>.json</code> o pega el contenido abajo para <strong>revisar, filtrar y marcar</strong> compras/ventas antes de guardar.</div>
           </div>
           <div class="flex-row">
             <input type="file" id="input-import-csv" class="sr-file-input" accept=".csv,.txt,.json,text/csv,text/plain,application/json"/>
@@ -1783,38 +1793,52 @@
           <textarea id="csv-paste" placeholder="Pega aquí un CSV de Trading 212, Revolut, un JSON o líneas simples:&#10;IWDA.AS;2025-02-10;15;99.50;EUR;0&#10;NVDA;2025-03-14;5;118.20;USD;1&#10;ITX.MC;2025-04-02;20;48.90;EUR;2"></textarea>
         </div>
         <div class="flex-between mt-12">
-          <span class="text-tiny" id="csv-status">Sube un archivo o pega texto para ver la vista previa.</span>
-          <button class="btn-primary" id="btn-csv-import" disabled>Importar operaciones</button>
+          <span class="text-tiny" id="csv-status">Sube un archivo o pega texto para revisar las operaciones.</span>
+          <button class="btn-primary" id="btn-csv-import" disabled>Importar seleccionadas</button>
         </div>
         <div id="csv-preview" class="mt-12"></div>
       </div>
 
-      <div class="card mt-16">
+      <div class="card mt-16" id="history-card">
         <div class="card-header">
           <div>
-            <div class="card-title">Historial de operaciones (${sorted.length})</div>
-            <div class="card-subtitle">Puedes borrar cualquier línea (con opción de deshacer)</div>
+            <div class="card-title">Historial de operaciones (<span id="hist-count">${allSorted.length}</span>)</div>
+            <div class="card-subtitle">Filtra por compras/ventas, empresa, bróker o fechas. Toca «Compra/Venta» para cambiar el tipo o «Borrar» para eliminar.</div>
           </div>
+          <button class="btn-secondary" id="hist-reset-filters">Limpiar filtros</button>
         </div>
-        ${sorted.length ? `
-          <div style="display:flex;flex-direction:column;gap:8px">
-            ${sorted.map((tr) => `
-              <div class="trade-row">
-                <div class="flex-row">
-                  <span class="side-pill ${tr.side === "sell" ? "side-sell" : "side-buy"}">${tr.side === "sell" ? "Venta" : "Compra"}</span>
-                  <strong>${esc(tr.ticker)}</strong>
-                  <span class="text-muted">${esc(getAssetMeta(tr.ticker).name)}</span>
-                  <span class="text-tiny">${esc(tr.date || "")}</span>
-                  ${tr.note ? `<span class="badge badge-neutral">${esc(tr.note)}</span>` : ""}
-                </div>
-                <div class="trade-row-right">
-                  <span class="maskable">${Number(tr.shares).toFixed(tr.shares % 1 ? 3 : 0)} × ${fmtMoney(Number(tr.price), tr.currency || "EUR")}</span>
-                  <button class="btn-danger" data-del-trade="${esc(tr.id)}">Borrar</button>
-                </div>
-              </div>
-            `).join("")}
+
+        <div class="chips-row mb-12">
+          <button class="chip ${tradeFilters.side === "all" ? "active" : ""}" data-hside="all">Todas (${allSorted.length})</button>
+          <button class="chip ${tradeFilters.side === "buy" ? "active" : ""}" data-hside="buy">Compras (${totalBuysCount})</button>
+          <button class="chip ${tradeFilters.side === "sell" ? "active" : ""}" data-hside="sell">Ventas (${totalSellsCount})</button>
+        </div>
+
+        <div class="filter-toolbar mb-12">
+          <div class="search-bar" style="min-width:170px">
+            <span>🔍</span>
+            <input id="hist-q" type="text" value="${esc(tradeFilters.q)}" placeholder="Buscar ticker, nombre o nota..."/>
           </div>
-        ` : `<div class="muted-box">Todavía no has registrado ninguna operación.</div>`}
+          <select id="hist-ticker" class="filter-select">
+            <option value="Todos">Todas las empresas</option>
+            ${uniqueTickers.map((t) => `<option value="${esc(t)}" ${tradeFilters.ticker === t ? "selected" : ""}>${esc(t)} · ${esc(getAssetMeta(t).name.slice(0, 18))}</option>`).join("")}
+          </select>
+          <select id="hist-source" class="filter-select">
+            <option value="Todos">Todos los orígenes</option>
+            ${uniqueSources.map((s) => `<option value="${esc(s)}" ${tradeFilters.source === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
+          </select>
+          <select id="hist-sort" class="filter-select">
+            <option value="date_desc" ${tradeFilters.sort === "date_desc" ? "selected" : ""}>Fecha (recientes)</option>
+            <option value="date_asc" ${tradeFilters.sort === "date_asc" ? "selected" : ""}>Fecha (antiguas)</option>
+            <option value="amount_desc" ${tradeFilters.sort === "amount_desc" ? "selected" : ""}>Importe (mayor)</option>
+            <option value="ticker_asc" ${tradeFilters.sort === "ticker_asc" ? "selected" : ""}>Ticker (A-Z)</option>
+          </select>
+          <input id="hist-from" class="filter-select" type="date" value="${esc(tradeFilters.from)}" title="Desde fecha" aria-label="Desde fecha"/>
+          <input id="hist-to" class="filter-select" type="date" value="${esc(tradeFilters.to)}" title="Hasta fecha" aria-label="Hasta fecha"/>
+        </div>
+
+        <div id="hist-summary" class="kpi-strip mb-12"></div>
+        <div id="hist-list"></div>
       </div>
     `;
 
@@ -1835,11 +1859,10 @@
     const handleFiles = (files) => {
       const arr = Array.from(files || []).slice(0, 6);
       if (!arr.length) return;
-      let loaded = 0;
       arr.forEach((f) => {
         if (f.type && !f.type.startsWith("image/")) return;
         const r = new FileReader();
-        r.onload = () => { pendingScreenshots.push(r.result); loaded++; drawShots(); };
+        r.onload = () => { pendingScreenshots.push(r.result); drawShots(); };
         r.onerror = () => showToast("No se pudo abrir la imagen en este dispositivo");
         r.readAsDataURL(f);
       });
@@ -1851,7 +1874,7 @@
     sz.ondrop = (e) => { e.preventDefault(); sz.classList.remove("dragover"); handleFiles(e.dataTransfer.files); };
     drawShots();
 
-    // Cash & JSON/CSV Upload
+    // Cash & Backup
     document.getElementById("btn-save-cash").onclick = () => {
       state.cashEur = Number(document.getElementById("cash-input").value) || 0;
       saveState();
@@ -1868,6 +1891,7 @@
       showToast("Backup descargado");
     };
 
+    // Interactive Import Review Preview
     const uploadFeedback = document.getElementById("upload-feedback");
     const csvBox = document.getElementById("csv-paste");
     const csvBtn = document.getElementById("btn-csv-import");
@@ -1875,49 +1899,144 @@
     const csvPrev = document.getElementById("csv-preview");
     let parsedResult = { rows: [], format: "", skipped: 0, rawState: null };
 
-    function updateParsedPreview(text) {
-      parsedResult = parseAnyTradesText(text);
+    function renderPreviewPanel() {
       const { rows, format, skipped } = parsedResult;
-      if (rows.length) {
-        csvStatus.textContent = `${format}: ${rows.length} operaciones listas${skipped ? ` (${skipped} filas ignoradas)` : ""}`;
-        csvBtn.disabled = false;
-        csvPrev.innerHTML = `<div class="muted-box">${rows.slice(0, 6).map((r) => `${r.side === "sell" ? "VENTA" : "COMPRA"} · ${esc(r.ticker)} · ${r.date} · ${r.shares} × ${r.price} ${r.currency}`).join("<br/>")}${rows.length > 6 ? `<br/>...y ${rows.length - 6} más` : ""}</div>`;
-      } else {
-        csvStatus.textContent = text.trim() ? "No se detectaron operaciones válidas en ese texto/archivo." : "Sube un archivo o pega texto para ver la vista previa.";
+      if (!rows.length) {
+        csvStatus.textContent = csvBox.value.trim() ? "No se detectaron operaciones válidas en ese texto/archivo." : "Sube un archivo o pega texto para revisar las operaciones.";
         csvBtn.disabled = true;
+        csvBtn.textContent = "Importar seleccionadas";
         csvPrev.innerHTML = "";
+        return;
       }
+
+      const buyRows = rows.filter((r) => r.side !== "sell");
+      const sellRows = rows.filter((r) => r.side === "sell");
+      const dupRows = rows.filter((r) => r._isDup);
+      const selectedRows = rows.filter((r) => r._selected);
+      const selBuysEur = selectedRows.filter((r) => r.side !== "sell").reduce((s, r) => s + fxToEur(r.shares * r.price + (r.fee || 0), r.currency), 0);
+      const selSellsEur = selectedRows.filter((r) => r.side === "sell").reduce((s, r) => s + fxToEur(r.shares * r.price - (r.fee || 0), r.currency), 0);
+
+      csvStatus.textContent = `${format}: ${rows.length} detectadas (${selectedRows.length} marcadas)${skipped ? ` · ${skipped} filas ignoradas` : ""}`;
+      csvBtn.disabled = !selectedRows.length;
+      csvBtn.textContent = `Importar ${selectedRows.length} seleccionada${selectedRows.length === 1 ? "" : "s"}`;
+
+      const pq = previewFilters.q.trim().toLowerCase();
+      const visible = rows.filter((r) => {
+        if (previewFilters.side === "buy" && r.side === "sell") return false;
+        if (previewFilters.side === "sell" && r.side !== "sell") return false;
+        if (previewFilters.side === "dup" && !r._isDup) return false;
+        if (pq) {
+          const hay = `${r.ticker} ${getAssetMeta(r.ticker).name} ${r.date} ${r.note || ""}`.toLowerCase();
+          if (!hay.includes(pq)) return false;
+        }
+        return true;
+      });
+
+      csvPrev.innerHTML = `
+        <div class="kpi-strip mb-12">
+          <div class="kpi-mini"><div class="kpi-mini-label">Compras</div><div class="kpi-mini-val text-pos">${buyRows.length} · <span class="maskable">${fmtMoney(eurToDisplay(selBuysEur))}</span></div></div>
+          <div class="kpi-mini"><div class="kpi-mini-label">Ventas</div><div class="kpi-mini-val text-neg">${sellRows.length} · <span class="maskable">${fmtMoney(eurToDisplay(selSellsEur))}</span></div></div>
+          <div class="kpi-mini"><div class="kpi-mini-label">Posibles duplicadas</div><div class="kpi-mini-val ${dupRows.length ? "text-amber" : ""}">${dupRows.length}</div></div>
+          <div class="kpi-mini"><div class="kpi-mini-label">Filas ignoradas</div><div class="kpi-mini-val">${skipped}</div></div>
+        </div>
+
+        <div class="flex-between mb-12">
+          <div class="chips-row">
+            <button type="button" class="chip ${previewFilters.side === "all" ? "active" : ""}" data-pside="all">Todas (${rows.length})</button>
+            <button type="button" class="chip ${previewFilters.side === "buy" ? "active" : ""}" data-pside="buy">Compras (${buyRows.length})</button>
+            <button type="button" class="chip ${previewFilters.side === "sell" ? "active" : ""}" data-pside="sell">Ventas (${sellRows.length})</button>
+            ${dupRows.length ? `<button type="button" class="chip ${previewFilters.side === "dup" ? "active" : ""}" data-pside="dup">Duplicadas (${dupRows.length})</button>` : ""}
+          </div>
+          <div class="flex-row">
+            <button type="button" class="btn-tiny btn-ghost" id="prev-sel-all">Marcar visibles</button>
+            <button type="button" class="btn-tiny btn-ghost" id="prev-sel-none">Desmarcar visibles</button>
+          </div>
+        </div>
+
+        <div class="search-bar mb-12">
+          <span>🔍</span>
+          <input id="prev-q" type="text" value="${esc(previewFilters.q)}" placeholder="Filtrar vista previa por ticker, fecha o nombre..."/>
+        </div>
+
+        <div class="review-list">
+          ${visible.length ? visible.map((r) => `
+            <div class="trade-row ${r._selected ? "" : "row-dimmed"}">
+              <div class="flex-row">
+                <input type="checkbox" class="row-check" data-pcheck="${r._idx}" ${r._selected ? "checked" : ""} aria-label="Incluir operación"/>
+                <button type="button" class="side-pill side-toggle ${r.side === "sell" ? "side-sell" : "side-buy"}" data-pflip="${r._idx}" title="Toca para cambiar Compra/Venta">${r.side === "sell" ? "Venta" : "Compra"}</button>
+                <strong>${esc(r.ticker)}</strong>
+                <span class="text-muted">${esc(getAssetMeta(r.ticker).name)}</span>
+                <span class="text-tiny">${esc(r.date)}</span>
+                ${r._isDup ? `<span class="badge badge-amber">Duplicada</span>` : ""}
+              </div>
+              <div class="trade-row-right">
+                <span class="maskable">${Number(r.shares).toFixed(r.shares % 1 ? 3 : 0)} × ${fmtMoney(Number(r.price), r.currency)}${r.fee ? ` <span class="text-tiny">(com. ${fmtMoney(Number(r.fee), r.currency)})</span>` : ""}</span>
+                <strong class="maskable">${fmtMoney(eurToDisplay(fxToEur(r.shares * r.price, r.currency)))}</strong>
+              </div>
+            </div>
+          `).join("") : `<div class="muted-box">Ninguna fila coincide con ese filtro.</div>`}
+        </div>
+      `;
+
+      csvPrev.querySelectorAll("[data-pside]").forEach((b) => b.onclick = () => {
+        previewFilters.side = b.dataset.pside;
+        renderPreviewPanel();
+      });
+      const pqEl = document.getElementById("prev-q");
+      if (pqEl) {
+        pqEl.oninput = () => {
+          previewFilters.q = pqEl.value;
+          const pos = pqEl.selectionStart;
+          renderPreviewPanel();
+          const next = document.getElementById("prev-q");
+          if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+        };
+      }
+      csvPrev.querySelectorAll("[data-pcheck]").forEach((cb) => cb.onchange = () => {
+        const row = parsedResult.rows[Number(cb.dataset.pcheck)];
+        if (row) { row._selected = cb.checked; renderPreviewPanel(); }
+      });
+      csvPrev.querySelectorAll("[data-pflip]").forEach((btn) => btn.onclick = () => {
+        const row = parsedResult.rows[Number(btn.dataset.pflip)];
+        if (row) { row.side = row.side === "sell" ? "buy" : "sell"; renderPreviewPanel(); }
+      });
+      document.getElementById("prev-sel-all").onclick = () => {
+        visible.forEach((r) => { r._selected = true; });
+        renderPreviewPanel();
+      };
+      document.getElementById("prev-sel-none").onclick = () => {
+        visible.forEach((r) => { r._selected = false; });
+        renderPreviewPanel();
+      };
     }
 
-    function readUploadedFile(fileInput, autoImportIfJson = false) {
+    function updateParsedPreview(text) {
+      const res = parseAnyTradesText(text);
+      const existing = new Set(state.isDemo ? [] : state.trades.map(tradeFingerprint));
+      res.rows = res.rows.map((r, i) => {
+        const isDup = existing.has(tradeFingerprint(r));
+        return { ...r, _idx: i, _isDup: isDup, _selected: !isDup };
+      });
+      parsedResult = res;
+      previewFilters = { side: "all", q: "" };
+      renderPreviewPanel();
+    }
+
+    function readUploadedFile(fileInput) {
       const file = fileInput.files?.[0];
       if (!file) return;
       const r = new FileReader();
       r.onload = () => {
         const text = String(r.result || "");
-        const res = parseAnyTradesText(text);
-        if (autoImportIfJson && res.format === "JSON" && res.rows.length) {
-          if (res.rawState && typeof res.rawState === "object") {
-            state = { ...state, ...res.rawState, trades: res.rows, isDemo: false };
-          } else {
-            state.trades = res.rows;
-            state.isDemo = false;
-          }
-          saveState();
-          applyChrome();
-          renderTradesView();
-          showToast(`Importadas ${res.rows.length} operaciones desde ${file.name}`);
-          return;
-        }
         csvBox.value = text;
         updateParsedPreview(text);
         if (uploadFeedback) {
-          uploadFeedback.textContent = res.rows.length
-            ? `Archivo leído (${file.name}): ${res.rows.length} operaciones detectadas (${res.format}). Revisa y pulsa «Importar operaciones».`
+          uploadFeedback.textContent = parsedResult.rows.length
+            ? `Archivo leído (${file.name}): ${parsedResult.rows.length} operaciones (${parsedResult.format}). Revisa, filtra y marca abajo antes de importar.`
             : `Leído ${file.name}, pero no encontré compras/ventas reconocibles. Si es un PDF, pásamelo por el chat.`;
         }
-        csvBox.scrollIntoView({ behavior: "smooth", block: "center" });
-        if (res.rows.length) showToast(`${res.format}: ${res.rows.length} listas para importar`);
+        csvPrev.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (parsedResult.rows.length) showToast(`${parsedResult.format}: ${parsedResult.rows.length} listas para revisar`);
         else showToast("No pude detectar operaciones en ese archivo");
       };
       r.onerror = () => showToast("El navegador no pudo leer ese archivo");
@@ -1925,8 +2044,8 @@
       fileInput.value = "";
     }
 
-    document.getElementById("input-import-json").onchange = (e) => readUploadedFile(e.target, true);
-    document.getElementById("input-import-csv").onchange = (e) => readUploadedFile(e.target, false);
+    document.getElementById("input-import-json").onchange = (e) => readUploadedFile(e.target);
+    document.getElementById("input-import-csv").onchange = (e) => readUploadedFile(e.target);
 
     document.getElementById("btn-load-demo2").onclick = () => {
       state.trades = DEFAULT_TRADES.map((t) => ({ ...t }));
@@ -1950,38 +2069,131 @@
 
     csvBox.addEventListener("input", () => updateParsedPreview(csvBox.value));
     csvBtn.onclick = () => {
-      if (!parsedResult.rows.length) return;
+      const chosen = parsedResult.rows.filter((r) => r._selected).map(({ _idx, _isDup, _selected, ...clean }) => clean);
+      if (!chosen.length) return;
       if (state.isDemo) { state.trades = []; state.isDemo = false; }
       if (parsedResult.rawState && parsedResult.format === "JSON") {
-        state = { ...state, ...parsedResult.rawState, trades: parsedResult.rows, isDemo: false };
+        state = { ...state, ...parsedResult.rawState, trades: chosen, isDemo: false };
       } else {
-        state.trades.push(...parsedResult.rows);
+        state.trades.push(...chosen);
       }
       saveState();
       applyChrome();
-      showToast(`Añadidas ${parsedResult.rows.length} operaciones (${parsedResult.format})`);
+      showToast(`Guardadas ${chosen.length} operaciones (${parsedResult.format})`);
       renderTradesView();
     };
 
-    // Delete buttons
-    el.querySelectorAll("[data-del-trade]").forEach((b) => b.onclick = () => {
-      const id = b.dataset.delTrade;
-      const idx = state.trades.findIndex((t) => t.id === id);
-      if (idx === -1) return;
-      lastDeletedTrade = { trade: state.trades[idx], idx };
-      state.trades.splice(idx, 1);
-      saveState();
-      applyChrome();
-      renderTradesView();
-      showToast("Operación eliminada", () => {
-        if (!lastDeletedTrade) return;
-        state.trades.splice(lastDeletedTrade.idx, 0, lastDeletedTrade.trade);
-        lastDeletedTrade = null;
+    // History Filtering & Rendering
+    function renderFilteredHistory() {
+      const f = tradeFilters;
+      const q = f.q.trim().toLowerCase();
+      let list = [...state.trades].filter((tr) => {
+        if (f.side === "buy" && tr.side === "sell") return false;
+        if (f.side === "sell" && tr.side !== "sell") return false;
+        if (f.ticker !== "Todos" && String(tr.ticker || "").toUpperCase() !== f.ticker) return false;
+        if (f.source !== "Todos" && ((tr.note || "Manual").trim()) !== f.source) return false;
+        if (f.from && (tr.date || "") < f.from) return false;
+        if (f.to && (tr.date || "") > f.to) return false;
+        if (q) {
+          const hay = `${tr.ticker} ${getAssetMeta(tr.ticker).name} ${tr.date || ""} ${tr.note || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      list.sort((a, b) => {
+        if (f.sort === "date_asc") return (a.date || "").localeCompare(b.date || "");
+        if (f.sort === "ticker_asc") return String(a.ticker || "").localeCompare(String(b.ticker || ""));
+        if (f.sort === "amount_desc") {
+          const va = fxToEur((Number(a.shares) || 0) * (Number(a.price) || 0), a.currency);
+          const vb = fxToEur((Number(b.shares) || 0) * (Number(b.price) || 0), b.currency);
+          return vb - va;
+        }
+        return (b.date || "").localeCompare(a.date || "");
+      });
+
+      const buys = list.filter((t) => t.side !== "sell");
+      const sells = list.filter((t) => t.side === "sell");
+      const buysEur = buys.reduce((s, t) => s + fxToEur((Number(t.shares) || 0) * (Number(t.price) || 0), t.currency), 0);
+      const sellsEur = sells.reduce((s, t) => s + fxToEur((Number(t.shares) || 0) * (Number(t.price) || 0), t.currency), 0);
+      const feesEur = list.reduce((s, t) => s + fxToEur(Number(t.fee) || 0, t.currency), 0);
+
+      document.getElementById("hist-count").textContent = list.length;
+      document.getElementById("hist-summary").innerHTML = `
+        <div class="kpi-mini"><div class="kpi-mini-label">Mostradas</div><div class="kpi-mini-val">${list.length} ops</div></div>
+        <div class="kpi-mini"><div class="kpi-mini-label">Total compras (${buys.length})</div><div class="kpi-mini-val text-pos maskable">${fmtMoney(eurToDisplay(buysEur))}</div></div>
+        <div class="kpi-mini"><div class="kpi-mini-label">Total ventas (${sells.length})</div><div class="kpi-mini-val text-neg maskable">${fmtMoney(eurToDisplay(sellsEur))}</div></div>
+        <div class="kpi-mini"><div class="kpi-mini-label">Comisiones</div><div class="kpi-mini-val maskable">${fmtMoney(eurToDisplay(feesEur))}</div></div>
+      `;
+
+      const listEl = document.getElementById("hist-list");
+      listEl.innerHTML = list.length ? `
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${list.map((tr) => `
+            <div class="trade-row">
+              <div class="flex-row">
+                <button type="button" class="side-pill side-toggle ${tr.side === "sell" ? "side-sell" : "side-buy"}" data-flip-trade="${esc(tr.id)}" title="Toca para cambiar Compra/Venta">${tr.side === "sell" ? "Venta" : "Compra"}</button>
+                <strong style="cursor:pointer" data-open-hist-asset="${esc(tr.ticker)}">${esc(tr.ticker)}</strong>
+                <span class="text-muted">${esc(getAssetMeta(tr.ticker).name)}</span>
+                <span class="text-tiny">${esc(tr.date || "")}</span>
+                ${tr.note ? `<span class="badge badge-neutral">${esc(tr.note)}</span>` : ""}
+              </div>
+              <div class="trade-row-right">
+                <span class="maskable">${Number(tr.shares).toFixed(tr.shares % 1 ? 3 : 0)} × ${fmtMoney(Number(tr.price), tr.currency || "EUR")}</span>
+                <strong class="maskable">${fmtMoney(eurToDisplay(fxToEur((Number(tr.shares) || 0) * (Number(tr.price) || 0), tr.currency || "EUR")))}</strong>
+                <button class="btn-danger" data-del-trade="${esc(tr.id)}">Borrar</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      ` : `<div class="muted-box">No hay operaciones que coincidan con los filtros elegidos.</div>`;
+
+      listEl.querySelectorAll("[data-open-hist-asset]").forEach((elA) => elA.onclick = () => openAssetModal(elA.dataset.openHistAsset));
+      listEl.querySelectorAll("[data-flip-trade]").forEach((b) => b.onclick = () => {
+        const tr = state.trades.find((t) => t.id === b.dataset.flipTrade);
+        if (!tr) return;
+        tr.side = tr.side === "sell" ? "buy" : "sell";
+        saveState();
+        renderTradesView();
+        showToast(`${tr.ticker} cambiado a ${tr.side === "sell" ? "Venta" : "Compra"}`);
+      });
+      listEl.querySelectorAll("[data-del-trade]").forEach((b) => b.onclick = () => {
+        const id = b.dataset.delTrade;
+        const idx = state.trades.findIndex((t) => t.id === id);
+        if (idx === -1) return;
+        lastDeletedTrade = { trade: state.trades[idx], idx };
+        state.trades.splice(idx, 1);
         saveState();
         applyChrome();
-        renderActiveView();
+        renderTradesView();
+        showToast("Operación eliminada", () => {
+          if (!lastDeletedTrade) return;
+          state.trades.splice(lastDeletedTrade.idx, 0, lastDeletedTrade.trade);
+          lastDeletedTrade = null;
+          saveState();
+          applyChrome();
+          renderActiveView();
+        });
       });
+    }
+
+    el.querySelectorAll("[data-hside]").forEach((b) => b.onclick = () => {
+      tradeFilters.side = b.dataset.hside;
+      el.querySelectorAll("[data-hside]").forEach((x) => x.classList.toggle("active", x === b));
+      renderFilteredHistory();
     });
+    document.getElementById("hist-q").oninput = (e) => { tradeFilters.q = e.target.value; renderFilteredHistory(); };
+    document.getElementById("hist-ticker").onchange = (e) => { tradeFilters.ticker = e.target.value; renderFilteredHistory(); };
+    document.getElementById("hist-source").onchange = (e) => { tradeFilters.source = e.target.value; renderFilteredHistory(); };
+    document.getElementById("hist-sort").onchange = (e) => { tradeFilters.sort = e.target.value; renderFilteredHistory(); };
+    document.getElementById("hist-from").onchange = (e) => { tradeFilters.from = e.target.value; renderFilteredHistory(); };
+    document.getElementById("hist-to").onchange = (e) => { tradeFilters.to = e.target.value; renderFilteredHistory(); };
+    document.getElementById("hist-reset-filters").onclick = () => {
+      tradeFilters = { side: "all", q: "", ticker: "Todos", source: "Todos", from: "", to: "", sort: "date_desc" };
+      renderTradesView();
+    };
+
+    renderFilteredHistory();
   }
 
   function buildTradeForm(container, prefillTicker = null, inModal = false) {

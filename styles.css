@@ -466,6 +466,7 @@ button { cursor: pointer; border: none; background: none; }
 
 .text-pos { color: var(--green) !important; }
 .text-neg { color: var(--red) !important; }
+.text-amber { color: var(--amber) !important; }
 .text-muted { color: var(--text-secondary); }
 .text-tiny { font-size: 11.5px; color: var(--text-tertiary); }
 
@@ -1186,6 +1187,49 @@ body.privacy-mode .maskable {
   color: var(--text-tertiary);
 }
 .star-btn.active { background: var(--amber-soft); color: var(--amber); }
+
+/* Filter Toolbar & Review Panel */
+.filter-toolbar {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 640px) {
+  .filter-toolbar { grid-template-columns: repeat(2, 1fr); }
+}
+@media (min-width: 980px) {
+  .filter-toolbar { grid-template-columns: 1.4fr 1.1fr 1fr 1fr auto auto; }
+}
+.filter-select {
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border-outer);
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+  outline: none;
+}
+.filter-select:focus { border-color: var(--accent); background: var(--glass-strong); }
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 400px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.row-check {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.row-dimmed { opacity: 0.48; }
+.side-toggle { cursor: pointer; transition: transform 0.14s var(--spring), filter 0.14s ease; }
+.side-toggle:hover { filter: brightness(1.08); }
+.side-toggle:active { transform: scale(0.93); }
 
 /* Accessible mobile-safe file input */
 .sr-file-input {
