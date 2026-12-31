@@ -44,13 +44,16 @@
       }
     });
     // Auto-apply well-known corporate splits if pre-split trades exist without a split entry
+    // Also handles trades previously imported with fallback date if share ratio matches the split exactly
     Object.entries(KNOWN_CORPORATE_SPLITS).forEach(([sym, info]) => {
       const symTrades = state.trades.filter((t) => String(t.ticker || "").toUpperCase() === sym);
-      if (!symTrades.length) return;
-      const hasSplit = symTrades.some((t) => t.side === "split");
+      if (!symTrades.length || symTrades.some((t) => t.side === "split")) return;
       const hasPre = symTrades.some((t) => t.side === "buy" && (t.date || "") <= info.date);
       const hasPostSell = symTrades.some((t) => t.side === "sell" && (t.date || "") > info.date);
-      if (!hasSplit && hasPre && hasPostSell) {
+      const buySh = symTrades.filter((t) => t.side === "buy").reduce((s, t) => s + (Number(t.shares) || 0), 0);
+      const sellSh = symTrades.filter((t) => t.side === "sell").reduce((s, t) => s + (Number(t.shares) || 0), 0);
+      const ratioMatch = buySh > 0 && sellSh > 0 && Math.abs(buySh * info.ratio - sellSh) < 1e-3;
+      if ((hasPre && hasPostSell) || ratioMatch) {
         state.trades.push({
           id: `auto-split-${sym}`,
           side: "split",
@@ -437,6 +440,7 @@
     let totalDivEur = 0;
 
     Object.values(book).forEach((pos) => {
+      if (pos.shares <= 1e-3 && pos.trades.some((t) => t.side === "split")) return;
       if (pos.shares <= 1e-6) return;
       const meta = getAssetMeta(pos.ticker);
       const q = getMarketQuote(pos.ticker);
@@ -2277,6 +2281,7 @@
       } else {
         state.trades.push(...chosen);
       }
+      migrateStateTrades();
       saveState();
       applyChrome();
       showToast(`Guardadas ${chosen.length} operaciones (${parsedResult.format})`);
