@@ -1,0 +1,40 @@
+name: "📊 Actualizar datos de bolsa (3x/día)"
+
+on:
+  schedule:
+    # Lunes a Viernes (UTC)
+    - cron: "20 8 * * 1-5"
+    - cron: "50 14 * * 1-5"
+    - cron: "20 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-market-data:
+    name: "Actualizar histórico y cotizaciones"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Descargar repositorio"
+        uses: actions/checkout@v4
+
+      - name: "🐍 Preparar Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: "📊 Consultar Yahoo Finance y generar market-data.json"
+        run: python scripts/update_market.py
+
+      - name: "💾 Guardar market-data.json"
+        run: |
+          if git diff --quiet market-data.json 2>/dev/null && [ -z "$(git status --porcelain market-data.json)" ]; then
+            echo "Sin cambios en datos de mercado."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add market-data.json
+          git commit -m "📊 Actualizar datos bolsa ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+          git push
