@@ -872,7 +872,7 @@
             const bg = pct >= 0
               ? `linear-gradient(135deg, rgba(22, 163, 74, ${Math.min(0.95, 0.45 + Math.abs(pct) / 80)}), rgba(16, 185, 129, ${Math.min(0.95, 0.35 + Math.abs(pct) / 90)}))`
               : `linear-gradient(135deg, rgba(225, 29, 72, ${Math.min(0.95, 0.45 + Math.abs(pct) / 50)}), rgba(244, 63, 94, ${Math.min(0.95, 0.35 + Math.abs(pct) / 60)}))`;
-            return `<div class="heat-tile" style="flex-grow:${Math.max(10, Math.round(h.weight))};background:${bg}" data-open-asset="${h.ticker}">
+            return `<div class="heat-tile" style="flex:${Math.max(8, Math.round(h.weight))} 1 ${Math.max(92, Math.min(240, Math.round(h.weight * 4.8)))}px;background:${bg}" data-open-asset="${h.ticker}">
               <div class="flex-between">
                 <span class="heat-ticker">${esc(h.ticker.replace(/\.(AS|DE|MC|PA|MI|CO)$/, ""))}</span>
                 <span class="heat-weight">${h.weight.toFixed(1)}%</span>
@@ -912,7 +912,7 @@
             const sparkVals = (h.quote?.series || []).slice(-26).map((x) => x[1]);
             return `<div class="holding-row" data-open-asset="${h.ticker}">
               <div class="asset-identity">
-                <div class="asset-avatar" style="background:${avatarColor(h.ticker)}">${esc(h.ticker.replace(/\..+$/, "").slice(0, 4))}</div>
+                <div class="asset-avatar" style="background:${avatarColor(h.ticker)}">${esc(h.ticker.replace(/\..+$/, "").replace("-", "").slice(0, 4))}</div>
                 <div class="asset-name-wrap">
                   <div class="asset-name">${esc(h.meta.name)}</div>
                   <div class="asset-meta">${esc(h.ticker)} · ${esc(h.meta.sector)} · ${h.shares.toFixed(h.shares % 1 ? 2 : 0)} acc.</div>
@@ -1439,7 +1439,7 @@
             <article class="discover-card">
               <div class="discover-top">
                 <div class="asset-identity" style="cursor:pointer" data-open-asset="${asset.ticker}">
-                  <div class="asset-avatar" style="background:${avatarColor(asset.ticker)}">${esc(asset.ticker.replace(/\..+$/, "").slice(0, 4))}</div>
+                  <div class="asset-avatar" style="background:${avatarColor(asset.ticker)}">${esc(asset.ticker.replace(/\..+$/, "").replace("-", "").slice(0, 4))}</div>
                   <div class="asset-name-wrap">
                     <div class="asset-name">${esc(asset.name)}</div>
                     <div class="asset-meta">${esc(asset.ticker)} · ${esc(asset.country)} · ${esc(asset.sector)}</div>
@@ -1506,6 +1506,212 @@
     });
   }
 
+  // Smart CSV / Broker parser (Trading 212, Revolut, or simple TICKER;FECHA;ACCIONES;PRECIO)
+  function splitCsvLine(line, sep) {
+    const out = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = !inQuotes;
+      } else if (ch === sep && !inQuotes) {
+        out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  function parseFlexibleNum(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    let s = String(raw).replace(/[\s$€£¥]/g, "").replace(/^[A-Z]{3}/i, "").trim();
+    if (!s) return NaN;
+    if (s.includes(",") && s.includes(".")) {
+      if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\./g, "").replace(",", ".");
+      else s = s.replace(/,/g, "");
+    } else if (s.includes(",")) {
+      s = s.replace(",", ".");
+    }
+    return Number(s);
+  }
+
+  function normalizeBrokerTicker(rawTicker, name = "") {
+    let t = String(rawTicker || "").trim().toUpperCase();
+    const n = String(name || "").toLowerCase();
+    const map = {
+      "BRK.B": "BRK-B", "BRKB": "BRK-B",
+      "VWCE": "VWCE.DE", "IWDA": "IWDA.AS", "SXR8": "SXR8.DE", "EUNL": "EUNL.DE",
+      "CSPX": "CSPX.AS", "QDVE": "QDVE.DE", "MEUD": "MEUD.PA", "SGLD": "SGLD.MI",
+      "ASML": "ASML.AS", "SAP": "SAP.DE", "ALV": "ALV.DE", "RHM": "RHM.DE", "SIE": "SIE.DE",
+      "ITX": "ITX.MC", "IBE": "IBE.MC", "SAN": "SAN.MC", "BBVA": "BBVA.MC", "TEF": "TEF.MC", "REP": "REP.MC",
+      "MC": "MC.PA", "RMS": "RMS.PA", "AIR": "AIR.PA", "SU": "SU.PA",
+      "NOVOB": "NOVO-B.CO", "NOVO.B": "NOVO-B.CO"
+    };
+    if (map[t]) {
+      // Only map short EU tickers when not explicitly a US ADR (like SAN on NYSE if user actually means US, though usually Spanish users hold .MC)
+      if (t === "SAN" && !n.includes("santander")) return t;
+      return map[t];
+    }
+    return t;
+  }
+
+  function parseFlexibleDate(raw) {
+    const s = String(raw || "").trim();
+    const iso = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const dmy = s.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function parseAnyTradesText(text) {
+    const cleanText = String(text || "").replace(/^\uFEFF/, "").trim();
+    if (!cleanText) return { rows: [], format: "vacío", skipped: 0 };
+
+    // 1) JSON array or backup object
+    if (cleanText.startsWith("[") || cleanText.startsWith("{")) {
+      try {
+        const data = JSON.parse(cleanText);
+        const arr = Array.isArray(data) ? data : (Array.isArray(data.trades) ? data.trades : null);
+        if (arr) {
+          const rows = arr.filter((t) => t && t.ticker && Number(t.shares) > 0).map((t) => ({
+            id: t.id || ("t" + Math.random().toString(36).slice(2, 9)),
+            side: t.side === "sell" ? "sell" : "buy",
+            ticker: normalizeBrokerTicker(t.ticker),
+            date: parseFlexibleDate(t.date),
+            shares: Number(t.shares),
+            price: Number(t.price) || 0,
+            currency: (t.currency || getAssetMeta(t.ticker).currency || "EUR").toUpperCase(),
+            fee: Number(t.fee) || 0,
+            note: t.note || "Importado JSON"
+          }));
+          return { rows, format: "JSON", skipped: arr.length - rows.length, rawState: Array.isArray(data) ? null : data };
+        }
+      } catch (_) {}
+    }
+
+    const lines = cleanText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return { rows: [], format: "vacío", skipped: 0 };
+
+    const first = lines[0];
+    const sep = (first.split(";").length > first.split(",").length) ? ";" : ((first.split("\t").length > first.split(",").length) ? "\t" : ",");
+    const header = splitCsvLine(first, sep).map((h) => h.toLowerCase());
+
+    const rows = [];
+    let skipped = 0;
+
+    // 2) Trading 212 CSV
+    if (header.includes("action") && header.some((h) => h.includes("no. of shares")) && header.includes("ticker")) {
+      const idx = (pred) => header.findIndex(pred);
+      const iAct = idx((h) => h === "action");
+      const iTime = idx((h) => h === "time" || h === "date");
+      const iTick = idx((h) => h === "ticker");
+      const iName = idx((h) => h === "name");
+      const iShares = idx((h) => h.includes("no. of shares"));
+      const iPrice = idx((h) => h === "price / share");
+      const iCur = idx((h) => h === "currency (price / share)");
+      const iFxFee = idx((h) => h.includes("currency conversion fee"));
+      const iStamp = idx((h) => h.includes("stamp duty"));
+      const iFinra = idx((h) => h.includes("finra"));
+
+      for (let r = 1; r < lines.length; r++) {
+        const cols = splitCsvLine(lines[r], sep);
+        const act = (cols[iAct] || "").toLowerCase();
+        const isBuy = act.includes("buy");
+        const isSell = act.includes("sell");
+        if (!isBuy && !isSell) { skipped++; continue; }
+        const name = iName >= 0 ? cols[iName] : "";
+        const ticker = normalizeBrokerTicker(cols[iTick], name);
+        const shares = parseFlexibleNum(cols[iShares]);
+        const price = parseFlexibleNum(cols[iPrice]);
+        const currency = ((iCur >= 0 ? cols[iCur] : "") || getAssetMeta(ticker).currency || "EUR").toUpperCase();
+        const fee = [iFxFee, iStamp, iFinra].reduce((sum, k) => sum + (k >= 0 ? (parseFlexibleNum(cols[k]) || 0) : 0), 0);
+        if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
+          rows.push({
+            id: "t" + Math.random().toString(36).slice(2, 9),
+            side: isSell ? "sell" : "buy",
+            ticker,
+            date: parseFlexibleDate(cols[iTime]),
+            shares,
+            price,
+            currency,
+            fee: round2(fee) || 0,
+            note: "Trading 212"
+          });
+        } else {
+          skipped++;
+        }
+      }
+      return { rows, format: "Trading 212 CSV", skipped };
+    }
+
+    // 3) Revolut CSV
+    if (header.includes("ticker") && header.includes("type") && header.some((h) => h.includes("quantity")) && header.some((h) => h.includes("price per share"))) {
+      const idx = (pred) => header.findIndex(pred);
+      const iDate = idx((h) => h === "date");
+      const iTick = idx((h) => h === "ticker");
+      const iType = idx((h) => h === "type");
+      const iQty = idx((h) => h.includes("quantity"));
+      const iPrice = idx((h) => h.includes("price per share"));
+      const iCur = idx((h) => h === "currency");
+
+      for (let r = 1; r < lines.length; r++) {
+        const cols = splitCsvLine(lines[r], sep);
+        const typ = (cols[iType] || "").toLowerCase();
+        const isBuy = typ.includes("buy");
+        const isSell = typ.includes("sell");
+        if (!isBuy && !isSell) { skipped++; continue; }
+        const ticker = normalizeBrokerTicker(cols[iTick]);
+        const shares = parseFlexibleNum(cols[iQty]);
+        const rawPrice = cols[iPrice] || "";
+        const price = parseFlexibleNum(rawPrice);
+        const currency = ((iCur >= 0 ? cols[iCur] : "") || (rawPrice.includes("€") ? "EUR" : "USD")).toUpperCase();
+        if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
+          rows.push({
+            id: "t" + Math.random().toString(36).slice(2, 9),
+            side: isSell ? "sell" : "buy",
+            ticker,
+            date: parseFlexibleDate(cols[iDate]),
+            shares,
+            price,
+            currency,
+            fee: 0,
+            note: "Revolut"
+          });
+        } else {
+          skipped++;
+        }
+      }
+      return { rows, format: "Revolut CSV", skipped };
+    }
+
+    // 4) Simple generic CSV (TICKER;FECHA;ACCIONES;PRECIO;[DIVISA];[COMISION];[BUY/SELL])
+    lines.forEach((line) => {
+      const parts = line.split(/[;\t,]+/).map((x) => x.trim());
+      if (parts.length < 4) { skipped++; return; }
+      const firstLow = parts[0].toLowerCase();
+      if (firstLow === "ticker" || firstLow === "symbol" || firstLow === "action") return;
+      const ticker = normalizeBrokerTicker(parts[0]);
+      const date = parseFlexibleDate(parts[1]);
+      const shares = parseFlexibleNum(parts[2]);
+      const price = parseFlexibleNum(parts[3]);
+      const currency = (parts[4] || getAssetMeta(ticker).currency || "EUR").toUpperCase();
+      const fee = parseFlexibleNum(parts[5]) || 0;
+      const side = (parts[6] || "").toLowerCase().includes("sell") || (parts[6] || "").toLowerCase().includes("vent") ? "sell" : "buy";
+      if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
+        rows.push({ id: "t" + Math.random().toString(36).slice(2, 9), side, ticker, date, shares, price, currency, fee, note: "Importado CSV" });
+      } else {
+        skipped++;
+      }
+    });
+    return { rows, format: "CSV genérico", skipped };
+  }
+
   /* ==================== TRADES & IMPORT VIEW ==================== */
   function renderTradesView() {
     const el = document.getElementById("view-trades");
@@ -1532,10 +1738,10 @@
           </div>
           <div class="dropzone" id="screenshot-zone">
             <div style="font-size:28px">📸</div>
-            <strong>Suelta aquí tus capturas para revisarlas</strong>
-            <span>Las imágenes se quedan solo en tu navegador. Si me pasas las capturas por el chat, te devuelvo un JSON exacto para pegarlo abajo y cargarlo de golpe.</span>
-            <input type="file" id="screenshot-input" accept="image/*" multiple hidden/>
-            <button class="btn-secondary mt-12" id="btn-pick-shots">Elegir imágenes</button>
+            <strong>Capturas de tus brókers (opcional)</strong>
+            <span>Las imágenes se quedan solo en tu navegador para revisarlas. Para que entren solas, pásame las capturas por el chat y te devuelvo el JSON listo para importar abajo.</span>
+            <input type="file" id="screenshot-input" class="sr-file-input" accept="image/*" multiple/>
+            <label for="screenshot-input" class="btn-secondary mt-12" style="cursor:pointer">Elegir imágenes</label>
             <div class="dropzone-preview" id="screenshot-preview"></div>
           </div>
 
@@ -1553,25 +1759,31 @@
 
           <div class="flex-row">
             <button class="btn-secondary" id="btn-export-json">⬇️ Exportar JSON</button>
-            <label class="btn-secondary" style="cursor:pointer">⬆️ Importar JSON<input type="file" id="input-import-json" accept="application/json" hidden/></label>
+            <input type="file" id="input-import-json" class="sr-file-input" accept=".json,.csv,.txt,application/json,text/csv,text/plain"/>
+            <label for="input-import-json" class="btn-secondary" style="cursor:pointer">⬆️ Subir JSON o CSV</label>
             <button class="btn-secondary" id="btn-load-demo2">Cargar demo</button>
             <button class="btn-danger" id="btn-clear-all">Vaciar cartera</button>
           </div>
+          <div class="text-tiny mt-12" id="upload-feedback">Compatible desde móvil con archivos <strong>.json</strong>, <strong>Trading 212 CSV</strong> y <strong>Revolut CSV</strong>.</div>
         </div>
       </div>
 
       <div class="card mt-16">
         <div class="card-header">
           <div>
-            <div class="card-title">Pegar listado CSV / Excel</div>
-            <div class="card-subtitle">Una línea por operación: <code>TICKER;FECHA;ACCIONES;PRECIO;DIVISA;COMISION</code> (comas o tabuladores también sirven)</div>
+            <div class="card-title">Importar archivo o pegar (Trading 212, Revolut, CSV o JSON)</div>
+            <div class="card-subtitle">Sube el <code>.csv</code> / <code>.json</code> o pega directamente el contenido abajo: detecta formato, compras y ventas automáticamente.</div>
+          </div>
+          <div class="flex-row">
+            <input type="file" id="input-import-csv" class="sr-file-input" accept=".csv,.txt,.json,text/csv,text/plain,application/json"/>
+            <label for="input-import-csv" class="btn-secondary" style="cursor:pointer">📄 Elegir CSV / JSON</label>
           </div>
         </div>
         <div class="field">
-          <textarea id="csv-paste" placeholder="IWDA.AS;2025-02-10;15;99.50;EUR;0&#10;NVDA;2025-03-14;5;118.20;USD;1&#10;ITX.MC;2025-04-02;20;48.90;EUR;2"></textarea>
+          <textarea id="csv-paste" placeholder="Pega aquí un CSV de Trading 212, Revolut, un JSON o líneas simples:&#10;IWDA.AS;2025-02-10;15;99.50;EUR;0&#10;NVDA;2025-03-14;5;118.20;USD;1&#10;ITX.MC;2025-04-02;20;48.90;EUR;2"></textarea>
         </div>
         <div class="flex-between mt-12">
-          <span class="text-tiny" id="csv-status">Pega tus líneas para ver la vista previa.</span>
+          <span class="text-tiny" id="csv-status">Sube un archivo o pega texto para ver la vista previa.</span>
           <button class="btn-primary" id="btn-csv-import" disabled>Importar operaciones</button>
         </div>
         <div id="csv-preview" class="mt-12"></div>
@@ -1613,24 +1825,33 @@
     const si = document.getElementById("screenshot-input");
     const sp = document.getElementById("screenshot-preview");
     const drawShots = () => {
-      sp.innerHTML = pendingScreenshots.map((src) => `<img class="dropzone-thumb" src="${src}" alt="captura"/>`).join("");
+      sp.innerHTML = pendingScreenshots.length
+        ? `${pendingScreenshots.map((src) => `<img class="dropzone-thumb" src="${src}" alt="captura"/>`).join("")}
+           <div class="text-tiny" style="width:100%;margin-top:4px">${pendingScreenshots.length} imagen${pendingScreenshots.length === 1 ? "" : "es"} cargada${pendingScreenshots.length === 1 ? "" : "s"} en local · <button type="button" id="btn-clear-shots" style="color:var(--accent);font-weight:700">Limpiar</button></div>`
+        : "";
+      const clr = document.getElementById("btn-clear-shots");
+      if (clr) clr.onclick = () => { pendingScreenshots = []; drawShots(); };
     };
     const handleFiles = (files) => {
-      Array.from(files || []).slice(0, 6).forEach((f) => {
-        if (!f.type.startsWith("image/")) return;
+      const arr = Array.from(files || []).slice(0, 6);
+      if (!arr.length) return;
+      let loaded = 0;
+      arr.forEach((f) => {
+        if (f.type && !f.type.startsWith("image/")) return;
         const r = new FileReader();
-        r.onload = () => { pendingScreenshots.push(r.result); drawShots(); };
+        r.onload = () => { pendingScreenshots.push(r.result); loaded++; drawShots(); };
+        r.onerror = () => showToast("No se pudo abrir la imagen en este dispositivo");
         r.readAsDataURL(f);
       });
+      si.value = "";
     };
-    document.getElementById("btn-pick-shots").onclick = () => si.click();
     si.onchange = () => handleFiles(si.files);
     sz.ondragover = (e) => { e.preventDefault(); sz.classList.add("dragover"); };
     sz.ondragleave = () => sz.classList.remove("dragover");
     sz.ondrop = (e) => { e.preventDefault(); sz.classList.remove("dragover"); handleFiles(e.dataTransfer.files); };
     drawShots();
 
-    // Cash & JSON
+    // Cash & JSON/CSV Upload
     document.getElementById("btn-save-cash").onclick = () => {
       state.cashEur = Number(document.getElementById("cash-input").value) || 0;
       saveState();
@@ -1641,34 +1862,72 @@
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `carteralab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       showToast("Backup descargado");
     };
-    document.getElementById("input-import-json").onchange = (e) => {
-      const file = e.target.files?.[0];
+
+    const uploadFeedback = document.getElementById("upload-feedback");
+    const csvBox = document.getElementById("csv-paste");
+    const csvBtn = document.getElementById("btn-csv-import");
+    const csvStatus = document.getElementById("csv-status");
+    const csvPrev = document.getElementById("csv-preview");
+    let parsedResult = { rows: [], format: "", skipped: 0, rawState: null };
+
+    function updateParsedPreview(text) {
+      parsedResult = parseAnyTradesText(text);
+      const { rows, format, skipped } = parsedResult;
+      if (rows.length) {
+        csvStatus.textContent = `${format}: ${rows.length} operaciones listas${skipped ? ` (${skipped} filas ignoradas)` : ""}`;
+        csvBtn.disabled = false;
+        csvPrev.innerHTML = `<div class="muted-box">${rows.slice(0, 6).map((r) => `${r.side === "sell" ? "VENTA" : "COMPRA"} · ${esc(r.ticker)} · ${r.date} · ${r.shares} × ${r.price} ${r.currency}`).join("<br/>")}${rows.length > 6 ? `<br/>...y ${rows.length - 6} más` : ""}</div>`;
+      } else {
+        csvStatus.textContent = text.trim() ? "No se detectaron operaciones válidas en ese texto/archivo." : "Sube un archivo o pega texto para ver la vista previa.";
+        csvBtn.disabled = true;
+        csvPrev.innerHTML = "";
+      }
+    }
+
+    function readUploadedFile(fileInput, autoImportIfJson = false) {
+      const file = fileInput.files?.[0];
       if (!file) return;
       const r = new FileReader();
       r.onload = () => {
-        try {
-          const data = JSON.parse(r.result);
-          if (Array.isArray(data)) {
-            state.trades = data;
-            state.isDemo = false;
-          } else if (Array.isArray(data.trades)) {
-            state = { ...state, ...data, isDemo: false };
+        const text = String(r.result || "");
+        const res = parseAnyTradesText(text);
+        if (autoImportIfJson && res.format === "JSON" && res.rows.length) {
+          if (res.rawState && typeof res.rawState === "object") {
+            state = { ...state, ...res.rawState, trades: res.rows, isDemo: false };
           } else {
-            throw new Error("Formato no válido");
+            state.trades = res.rows;
+            state.isDemo = false;
           }
           saveState();
           applyChrome();
           renderTradesView();
-          showToast(`Importadas ${state.trades.length} operaciones`);
-        } catch (err) {
-          showToast("No pude leer ese JSON");
+          showToast(`Importadas ${res.rows.length} operaciones desde ${file.name}`);
+          return;
         }
+        csvBox.value = text;
+        updateParsedPreview(text);
+        if (uploadFeedback) {
+          uploadFeedback.textContent = res.rows.length
+            ? `Archivo leído (${file.name}): ${res.rows.length} operaciones detectadas (${res.format}). Revisa y pulsa «Importar operaciones».`
+            : `Leído ${file.name}, pero no encontré compras/ventas reconocibles. Si es un PDF, pásamelo por el chat.`;
+        }
+        csvBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (res.rows.length) showToast(`${res.format}: ${res.rows.length} listas para importar`);
+        else showToast("No pude detectar operaciones en ese archivo");
       };
-      r.readAsText(file);
-    };
+      r.onerror = () => showToast("El navegador no pudo leer ese archivo");
+      r.readAsText(file, "UTF-8");
+      fileInput.value = "";
+    }
+
+    document.getElementById("input-import-json").onchange = (e) => readUploadedFile(e.target, true);
+    document.getElementById("input-import-csv").onchange = (e) => readUploadedFile(e.target, false);
+
     document.getElementById("btn-load-demo2").onclick = () => {
       state.trades = DEFAULT_TRADES.map((t) => ({ ...t }));
       state.cashEur = 1200;
@@ -1689,42 +1948,18 @@
       showToast("Cartera vaciada");
     };
 
-    // CSV Parser
-    const csvBox = document.getElementById("csv-paste");
-    const csvBtn = document.getElementById("btn-csv-import");
-    const csvStatus = document.getElementById("csv-status");
-    const csvPrev = document.getElementById("csv-preview");
-    let parsedRows = [];
-
-    csvBox.addEventListener("input", () => {
-      const lines = csvBox.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      parsedRows = [];
-      lines.forEach((line) => {
-        const parts = line.split(/[;\t,]+/).map((x) => x.trim());
-        if (parts.length < 4) return;
-        const ticker = parts[0].toUpperCase();
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) ? parts[1] : new Date().toISOString().slice(0, 10);
-        const shares = Number(parts[2].replace(",", "."));
-        const price = Number(parts[3].replace(",", "."));
-        const currency = (parts[4] || getAssetMeta(ticker).currency || "EUR").toUpperCase();
-        const fee = Number((parts[5] || "0").replace(",", ".")) || 0;
-        if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
-          parsedRows.push({ id: "t" + Math.random().toString(36).slice(2, 9), side: "buy", ticker, date, shares, price, currency, fee, note: "Importado CSV" });
-        }
-      });
-      csvStatus.textContent = parsedRows.length ? `${parsedRows.length} operaciones listas para importar` : "No se detectaron líneas válidas.";
-      csvBtn.disabled = !parsedRows.length;
-      csvPrev.innerHTML = parsedRows.length
-        ? `<div class="muted-box">${parsedRows.slice(0, 5).map((r) => `${esc(r.ticker)} · ${r.date} · ${r.shares} × ${r.price} ${r.currency}`).join("<br/>")}${parsedRows.length > 5 ? `<br/>...y ${parsedRows.length - 5} más` : ""}</div>`
-        : "";
-    });
+    csvBox.addEventListener("input", () => updateParsedPreview(csvBox.value));
     csvBtn.onclick = () => {
-      if (!parsedRows.length) return;
+      if (!parsedResult.rows.length) return;
       if (state.isDemo) { state.trades = []; state.isDemo = false; }
-      state.trades.push(...parsedRows);
+      if (parsedResult.rawState && parsedResult.format === "JSON") {
+        state = { ...state, ...parsedResult.rawState, trades: parsedResult.rows, isDemo: false };
+      } else {
+        state.trades.push(...parsedResult.rows);
+      }
       saveState();
       applyChrome();
-      showToast(`Añadidas ${parsedRows.length} operaciones`);
+      showToast(`Añadidas ${parsedResult.rows.length} operaciones (${parsedResult.format})`);
       renderTradesView();
     };
 
@@ -1884,7 +2119,7 @@
 
     document.getElementById("asset-modal-title").innerHTML = `
       <div class="asset-identity">
-        <div class="asset-avatar" style="background:${avatarColor(sym)};width:44px;height:44px;font-size:13px">${esc(sym.replace(/\..+$/, "").slice(0, 4))}</div>
+        <div class="asset-avatar" style="background:${avatarColor(sym)};width:44px;height:44px;font-size:13px">${esc(sym.replace(/\..+$/, "").replace("-", "").slice(0, 4))}</div>
         <div>
           <span class="modal-kicker">${esc(sym)} · ${esc(meta.sector)} · ${esc(meta.country)}</span>
           <h2>${esc(meta.name)}</h2>
