@@ -210,7 +210,12 @@
   }
 
   function fxToEur(amount, currency) {
-    const cur = (currency || "EUR").toUpperCase();
+    const rawCur = String(currency || "EUR").trim();
+    if (rawCur === "GBp" || rawCur.toUpperCase() === "GBX") {
+      const gbpRate = market.fx.GBP || 0.85;
+      return (amount / 100) / gbpRate;
+    }
+    const cur = rawCur.toUpperCase();
     if (cur === "EUR") return amount;
     const rate = market.fx[cur];
     if (!rate || rate <= 0) return amount;
@@ -304,7 +309,14 @@
 
   // Compute holdings from trades using weighted average cost
   function computePortfolio() {
-    const sorted = [...state.trades].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    // Sort chronologically; on the same date always process buys before sells so intraday trades don't drop sells
+    const sorted = [...state.trades].sort((a, b) => {
+      const dc = (a.date || "").localeCompare(b.date || "");
+      if (dc !== 0) return dc;
+      const sa = a.side === "sell" ? 1 : 0;
+      const sb = b.side === "sell" ? 1 : 0;
+      return sa - sb;
+    });
     const book = {};
 
     sorted.forEach((tr) => {
@@ -348,8 +360,8 @@
       if (pos.shares <= 1e-6) return;
       const meta = getAssetMeta(pos.ticker);
       const q = getMarketQuote(pos.ticker);
-      const cur = (q?.currency || meta.currency || pos.lastPriceCur || "EUR").toUpperCase();
-      const price = q?.price || (pos.costEur / pos.shares) * (market.fx[cur] || 1);
+      const cur = q?.currency || meta.currency || pos.lastPriceCur || "EUR";
+      const price = q?.price || (pos.costEur / pos.shares) * (cur.toUpperCase() === "GBX" ? 100 * (market.fx.GBP || 0.85) : (market.fx[cur.toUpperCase()] || 1));
       const valueEur = fxToEur(pos.shares * price, cur);
       const pnlEur = valueEur - pos.costEur;
       const pnlPct = pos.costEur > 0 ? (pnlEur / pos.costEur) * 100 : 0;
@@ -370,7 +382,7 @@
         avgCostEur: pos.costEur / pos.shares,
         costEur: pos.costEur,
         price,
-        currency: cur,
+        currency: cur.toUpperCase() === "GBX" ? "GBP" : cur.toUpperCase(),
         valueEur,
         pnlEur,
         pnlPct,
@@ -795,6 +807,7 @@
                   Hoy ${fmtPct(p.totalDayPct)}
                 </span>
                 <span class="badge badge-neutral">${p.holdings.length} posiciones</span>
+                <span class="badge badge-neutral" title="Tipo de cambio usado para convertir USD a EUR">1€ = ${(market.fx.USD || 1.08).toFixed(3)}$</span>
               </div>
             </div>
             <button class="btn-primary" id="btn-hero-add">+ Añadir compra</button>
@@ -917,7 +930,7 @@
                 <div class="asset-avatar" style="background:${avatarColor(h.ticker)}">${esc(h.ticker.replace(/\..+$/, "").replace("-", "").slice(0, 4))}</div>
                 <div class="asset-name-wrap">
                   <div class="asset-name">${esc(h.meta.name)}</div>
-                  <div class="asset-meta">${esc(h.ticker)} · ${esc(h.meta.sector)} · ${h.shares.toFixed(h.shares % 1 ? 2 : 0)} acc.</div>
+                  <div class="asset-meta">${esc(h.ticker)} · ${esc(h.meta.sector)} · ${h.shares.toFixed(h.shares % 1 ? 3 : 0)} acc.${!h.quote ? ` · <span class="text-amber" style="font-weight:750">Sin cotiz.</span>` : ""}</div>
                 </div>
               </div>
               <div class="holding-spark">${window.CLCharts.makeSparkline(sparkVals)}</div>
@@ -1542,22 +1555,38 @@
     return Number(s);
   }
 
-  function normalizeBrokerTicker(rawTicker, name = "") {
+  function normalizeBrokerTicker(rawTicker, name = "", currency = "") {
     let t = String(rawTicker || "").trim().toUpperCase();
     const n = String(name || "").toLowerCase();
-    const map = {
+    const c = String(currency || "").trim().toUpperCase();
+    const alwaysMap = {
       "BRK.B": "BRK-B", "BRKB": "BRK-B",
       "VWCE": "VWCE.DE", "IWDA": "IWDA.AS", "SXR8": "SXR8.DE", "EUNL": "EUNL.DE",
       "CSPX": "CSPX.AS", "QDVE": "QDVE.DE", "MEUD": "MEUD.PA", "SGLD": "SGLD.MI",
-      "ASML": "ASML.AS", "SAP": "SAP.DE", "ALV": "ALV.DE", "RHM": "RHM.DE", "SIE": "SIE.DE",
-      "ITX": "ITX.MC", "IBE": "IBE.MC", "SAN": "SAN.MC", "BBVA": "BBVA.MC", "TEF": "TEF.MC", "REP": "REP.MC",
-      "MC": "MC.PA", "RMS": "RMS.PA", "AIR": "AIR.PA", "SU": "SU.PA",
       "NOVOB": "NOVO-B.CO", "NOVO.B": "NOVO-B.CO"
     };
-    if (map[t]) {
-      // Only map short EU tickers when not explicitly a US ADR (like SAN on NYSE if user actually means US, though usually Spanish users hold .MC)
-      if (t === "SAN" && !n.includes("santander")) return t;
-      return map[t];
+    if (alwaysMap[t]) return alwaysMap[t];
+    // Ambiguous tickers that also exist in the US: only map to EU suffix when EUR or company name clearly matches
+    const euMap = {
+      "ASML": ["ASML.AS", "asml"],
+      "SAP": ["SAP.DE", "sap"],
+      "ALV": ["ALV.DE", "allianz"],
+      "RHM": ["RHM.DE", "rheinmetall"],
+      "SIE": ["SIE.DE", "siemens"],
+      "ITX": ["ITX.MC", "inditex"],
+      "IBE": ["IBE.MC", "iberdrola"],
+      "SAN": ["SAN.MC", "santander"],
+      "BBVA": ["BBVA.MC", "bbva"],
+      "TEF": ["TEF.MC", "telefonica", "telefónica"],
+      "REP": ["REP.MC", "repsol"],
+      "MC": ["MC.PA", "lvmh"],
+      "RMS": ["RMS.PA", "hermes", "hermès"],
+      "AIR": ["AIR.PA", "airbus"],
+      "SU": ["SU.PA", "schneider"]
+    };
+    if (euMap[t]) {
+      const [euTicker, ...kw] = euMap[t];
+      if (c === "EUR" || kw.some((k) => n.includes(k))) return euTicker;
     }
     return t;
   }
@@ -1628,10 +1657,16 @@
         const isSell = act.includes("sell");
         if (!isBuy && !isSell) { skipped++; continue; }
         const name = iName >= 0 ? cols[iName] : "";
-        const ticker = normalizeBrokerTicker(cols[iTick], name);
+        const rawCur = (iCur >= 0 ? cols[iCur] : "").trim();
+        const currency = (rawCur || getAssetMeta(cols[iTick]).currency || "EUR").toUpperCase();
+        const ticker = normalizeBrokerTicker(cols[iTick], name, currency);
         const shares = parseFlexibleNum(cols[iShares]);
-        const price = parseFlexibleNum(cols[iPrice]);
-        const currency = ((iCur >= 0 ? cols[iCur] : "") || getAssetMeta(ticker).currency || "EUR").toUpperCase();
+        let price = parseFlexibleNum(cols[iPrice]);
+        let finalCur = currency;
+        if (rawCur === "GBp" || currency === "GBX") {
+          price = price / 100;
+          finalCur = "GBP";
+        }
         const fee = [iFxFee, iStamp, iFinra].reduce((sum, k) => sum + (k >= 0 ? (parseFlexibleNum(cols[k]) || 0) : 0), 0);
         if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
           rows.push({
@@ -1641,7 +1676,7 @@
             date: parseFlexibleDate(cols[iTime]),
             shares,
             price,
-            currency,
+            currency: finalCur,
             fee: round2(fee) || 0,
             note: "Trading 212"
           });
@@ -1668,11 +1703,11 @@
         const isBuy = typ.includes("buy");
         const isSell = typ.includes("sell");
         if (!isBuy && !isSell) { skipped++; continue; }
-        const ticker = normalizeBrokerTicker(cols[iTick]);
         const shares = parseFlexibleNum(cols[iQty]);
         const rawPrice = cols[iPrice] || "";
         const price = parseFlexibleNum(rawPrice);
         const currency = ((iCur >= 0 ? cols[iCur] : "") || (rawPrice.includes("€") ? "EUR" : "USD")).toUpperCase();
+        const ticker = normalizeBrokerTicker(cols[iTick], "", currency);
         if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
           rows.push({
             id: "t" + Math.random().toString(36).slice(2, 9),
@@ -2071,7 +2106,7 @@
     csvBtn.onclick = () => {
       const chosen = parsedResult.rows.filter((r) => r._selected).map(({ _idx, _isDup, _selected, ...clean }) => clean);
       if (!chosen.length) return;
-      if (state.isDemo) { state.trades = []; state.isDemo = false; }
+      if (state.isDemo) { state.trades = []; state.cashEur = 0; state.isDemo = false; }
       if (parsedResult.rawState && parsedResult.format === "JSON") {
         state = { ...state, ...parsedResult.rawState, trades: chosen, isDemo: false };
       } else {
@@ -2307,6 +2342,7 @@
       }
       if (state.isDemo) {
         state.trades = [];
+        state.cashEur = 0;
         state.isDemo = false;
       }
       state.trades.push({ id: "t" + Date.now() + Math.random().toString(36).slice(2, 5), side, ticker, date, shares, price, currency, fee, note });
