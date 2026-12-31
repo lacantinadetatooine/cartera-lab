@@ -224,6 +224,15 @@ def main():
                 print(f"SKIP {sym}: no price")
                 continue
 
+            raw_currency = meta.get("currency") or ""
+            is_pence = raw_currency in ("GBp", "GBX") or raw_currency.upper() == "GBX"
+            scale = 0.01 if is_pence else 1.0
+            norm_currency = "GBP" if is_pence else raw_currency.upper()
+
+            if is_pence:
+                points = [(ts, round(c * scale, 4)) for ts, c in points]
+                price = float(price) * scale
+
             # Downsample daily closes into weekly buckets while preserving exact latest price & daily stats
             now_ts = int(meta.get("regularMarketTime") or points[-1][0])
             series_map = {}
@@ -238,7 +247,10 @@ def main():
             for d in ordered_dates:
                 dt_obj = dt.datetime.fromisoformat(d).replace(tzinfo=dt.timezone.utc)
                 weekly_points.append((int(dt_obj.timestamp()), series_map[d]))
-            stats = compute_stats(points, float(price), meta)
+            meta_scaled = dict(meta)
+            if is_pence and isinstance(meta_scaled.get("previousClose"), (int, float)):
+                meta_scaled["previousClose"] = meta_scaled["previousClose"] * scale
+            stats = compute_stats(points, float(price), meta_scaled)
             # Use weekly volatility for cleaner noise filtering
             one_year_w = [c for ts, c in weekly_points if ts >= weekly_points[-1][0] - 365 * 86400]
             if len(one_year_w) >= 8:
@@ -249,7 +261,7 @@ def main():
                     stats["vol1y"] = round(math.sqrt(var) * math.sqrt(52) * 100.0, 2)
             assets_out[sym] = {
                 "price": round(float(price), 4),
-                "currency": (meta.get("currency") or "").upper(),
+                "currency": norm_currency,
                 "exchange": meta.get("exchangeName") or "",
                 "stats": stats,
                 "series": series,
