@@ -259,7 +259,7 @@ def main():
         except Exception as exc:
             failed.append(sym)
             print(f"ERR {sym}: {exc}")
-        time.sleep(0.22)
+        time.sleep(0.08)
 
     now = dt.datetime.now(dt.timezone.utc)
     payload = {
