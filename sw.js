@@ -1,4 +1,4 @@
-const CACHE_NAME = "carteralab-v9";
+const CACHE_NAME = "carteralab-v10";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -27,8 +27,8 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  // Always try network first for fresh market data
-  if (url.pathname.endsWith("market-data.json")) {
+  // Always try network first for fresh market data & universe
+  if (url.pathname.endsWith("market-data.json") || url.pathname.endsWith("universe.json")) {
     event.respondWith(
       fetch(event.request)
         .then((resp) => {

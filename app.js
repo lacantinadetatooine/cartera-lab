@@ -2719,7 +2719,7 @@
   /* ==================== INIT ==================== */
   async function init() {
     try {
-      const uResp = await fetch("./universe.json");
+      const uResp = await fetch("./universe.json?t=" + Date.now());
       const uData = await uResp.json();
       universe = uData.assets || [];
       universe.forEach((a) => { universeMap[a.ticker.toUpperCase()] = a; });
