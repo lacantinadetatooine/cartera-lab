@@ -21,15 +21,66 @@
 
   const EU_SUFFIXES = [".DE", ".F", ".AS", ".PA", ".MC", ".MI", ".CO", ".L"];
 
+  // Public ISIN -> Yahoo Finance ticker mapping (used by Trade Republic / Trading 212 / EU brokers)
+  const ISIN_TO_TICKER = {
+    "IT0004965148": "MONC.MI",
+    "IE00B5BMR087": "SXR8.DE",
+    "IE00B4L5Y983": "IWDA.AS",
+    "IE00BK5BQT80": "VWCE.DE",
+    "IE00B3WJKG14": "QDVE.DE",
+    "IE00B579F325": "SGLD.MI",
+    "LU0908500753": "MEUD.PA",
+    "DK0062498333": "NOV.DE",
+    "US92338C1036": "RZ2.DE",
+    "US6701002056": "NVO",
+    "US02079K3059": "GOOGL",
+    "US5949181045": "MSFT",
+    "US2435371073": "DECK",
+    "US15118V2079": "CELH",
+    "US98978V1035": "ZTS",
+    "US67103H1077": "ORLY",
+    "US12529R1077": "CCCC",
+    "US2546871060": "DIS",
+    "US6541061031": "NKE",
+    "US7170811035": "PFE",
+    "US0378331005": "AAPL",
+    "US0231351067": "AMZN",
+    "US67066G1040": "NVDA",
+    "US30303M1027": "META",
+    "US88160R1014": "TSLA",
+    "US2780581022": "ETN",
+    "US01609W1027": "BABA",
+    "US88032Q1094": "TCEHY",
+    "NL0010273215": "ASML.AS",
+    "FR0000121014": "MC.PA",
+    "FR0000120321": "OR.PA",
+    "FR0000052292": "RMS.PA",
+    "ES0148396007": "ITX.MC",
+    "ES0144580Y14": "IBE.MC",
+    "ES0113900J37": "SAN.MC",
+    "ES0113211835": "BBVA.MC",
+    "DE0007164600": "SAP.DE",
+    "DE0007236101": "SIE.DE",
+    "DE0008404005": "ALV.DE",
+    "DE0007030009": "RHM.DE"
+  };
+
   function resolveTickerAlias(ticker, currency = "") {
     const t = String(ticker || "").toUpperCase().trim();
     const c = String(currency || "").toUpperCase().trim();
+    if (ISIN_TO_TICKER[t]) {
+      if (t === "US92338C1036" && c === "USD") return "VLTO";
+      return ISIN_TO_TICKER[t];
+    }
     if (t === "BRK.B" || t === "BRKB") return "BRK-B";
     if (t === "RZ2" && (!c || c === "EUR")) return "RZ2.DE";
     if (t === "RZ2") return "VLTO";
     // Restore European Veralto trades that were earlier mapped to VLTO while priced in EUR
     if (t === "VLTO" && c === "EUR") return "RZ2.DE";
     if (t === "NOV" && (!c || c === "EUR")) return "NOV.DE";
+    if (t === "MMC") return "MRSH";
+    if (t === "ROG.SW") return "RO.SW";
+    if (t === "ABB.SW") return "ABBN.SW";
     return t;
   }
 
@@ -1846,7 +1897,77 @@
       return { rows, format: "Trading 212 CSV", skipped };
     }
 
-    // 3) Revolut CSV
+    // 3) Trade Republic CSV (datetime,date,account_type,category,type,asset_class,name,symbol,shares,price,amount,fee,tax,currency,...)
+    if (header.includes("category") && header.includes("type") && header.includes("shares") && header.includes("price") && (header.includes("symbol") || header.includes("isin"))) {
+      const idx = (pred) => header.findIndex(pred);
+      const iCat = idx((h) => h === "category");
+      const iType = idx((h) => h === "type");
+      const iDate = idx((h) => h === "date");
+      const iDt = idx((h) => h === "datetime");
+      const iName = idx((h) => h === "name");
+      const iSym = idx((h) => h === "symbol" || h === "isin");
+      const iShares = idx((h) => h === "shares");
+      const iPrice = idx((h) => h === "price");
+      const iAmt = idx((h) => h === "amount");
+      const iFee = idx((h) => h === "fee");
+      const iTax = idx((h) => h === "tax");
+      const iCur = idx((h) => h === "currency");
+
+      for (let r = 1; r < lines.length; r++) {
+        const cols = splitCsvLine(lines[r], sep);
+        const cat = (iCat >= 0 ? cols[iCat] : "").toUpperCase();
+        const typ = (cols[iType] || "").toUpperCase();
+        const isBuy = typ === "BUY" || typ.includes("BUY");
+        const isSell = typ === "SELL" || typ.includes("SELL");
+        if ((cat && cat !== "TRADING") || (!isBuy && !isSell)) { skipped++; continue; }
+
+        const rawSym = (iSym >= 0 ? cols[iSym] : "").trim().toUpperCase();
+        const name = iName >= 0 ? cols[iName] : "";
+        const currency = ((iCur >= 0 ? cols[iCur] : "") || "EUR").toUpperCase();
+        let ticker = resolveTickerAlias(rawSym, currency);
+        if (ticker === rawSym && !ISIN_TO_TICKER[rawSym]) {
+          // Friendly fallback by company name if an unknown ISIN appears
+          const nmLow = name.toLowerCase();
+          if (nmLow.includes("moncler")) ticker = "MONC.MI";
+          else if (nmLow.includes("core s&p 500") && currency === "EUR") ticker = "SXR8.DE";
+          else if (nmLow.includes("msci world") && currency === "EUR") ticker = "IWDA.AS";
+          else if (nmLow.includes("all-world") && currency === "EUR") ticker = "VWCE.DE";
+          else ticker = normalizeBrokerTicker(rawSym, name, currency);
+        }
+
+        const shares = Math.abs(parseFlexibleNum(cols[iShares]));
+        const price = Math.abs(parseFlexibleNum(cols[iPrice]));
+        const rawAmt = iAmt >= 0 ? parseFlexibleNum(cols[iAmt]) : NaN;
+        const feeVal = (iFee >= 0 && cols[iFee]) ? Math.abs(parseFlexibleNum(cols[iFee]) || 0) : 0;
+        const taxVal = (iTax >= 0 && cols[iTax]) ? Math.abs(parseFlexibleNum(cols[iTax]) || 0) : 0;
+        const totalFee = round2(feeVal + taxVal) || 0;
+        const baseAmt = Number.isFinite(rawAmt) ? Math.abs(rawAmt) : (shares * price);
+        const totalEur = currency === "EUR"
+          ? round2(isSell ? Math.max(0, baseAmt - totalFee) : (baseAmt + totalFee))
+          : undefined;
+        const dateStr = (iDate >= 0 && cols[iDate]) ? cols[iDate] : (iDt >= 0 ? cols[iDt] : "");
+
+        if (ticker && Number.isFinite(shares) && shares > 0 && Number.isFinite(price) && price > 0) {
+          rows.push({
+            id: "t" + Math.random().toString(36).slice(2, 9),
+            side: isSell ? "sell" : "buy",
+            ticker,
+            date: parseFlexibleDate(dateStr),
+            shares,
+            price,
+            currency,
+            totalEur,
+            fee: totalFee,
+            note: "Trade Republic"
+          });
+        } else {
+          skipped++;
+        }
+      }
+      return { rows, format: "Trade Republic CSV", skipped };
+    }
+
+    // 4) Revolut CSV
     if (header.includes("ticker") && header.includes("type") && header.some((h) => h.includes("quantity")) && header.some((h) => h.includes("price per share"))) {
       const idx = (pred) => header.findIndex(pred);
       const iDate = idx((h) => h === "date");
@@ -1977,14 +2098,14 @@
             <button class="btn-secondary" id="btn-load-demo2">Cargar demo</button>
             <button class="btn-danger" id="btn-clear-all">Vaciar cartera</button>
           </div>
-          <div class="text-tiny mt-12" id="upload-feedback">Compatible desde móvil con archivos <strong>.json</strong>, <strong>Trading 212 CSV</strong> y <strong>Revolut CSV</strong>. Todo pasa por vista previa antes de guardarse.</div>
+          <div class="text-tiny mt-12" id="upload-feedback">Compatible desde móvil con archivos <strong>.json</strong>, <strong>Trading 212 CSV</strong>, <strong>Trade Republic CSV</strong> y <strong>Revolut CSV</strong>. Todo pasa por vista previa antes de guardarse.</div>
         </div>
       </div>
 
       <div class="card mt-16">
         <div class="card-header">
           <div>
-            <div class="card-title">Importar archivo o pegar (Trading 212, Revolut, CSV o JSON)</div>
+            <div class="card-title">Importar archivo o pegar (Trading 212, Trade Republic, Revolut, CSV o JSON)</div>
             <div class="card-subtitle">Sube el <code>.csv</code> / <code>.json</code> o pega el contenido abajo para <strong>revisar, filtrar y marcar</strong> compras/ventas antes de guardar.</div>
           </div>
           <div class="flex-row">
@@ -1993,7 +2114,7 @@
           </div>
         </div>
         <div class="field">
-          <textarea id="csv-paste" placeholder="Pega aquí un CSV de Trading 212, Revolut, un JSON o líneas simples:&#10;IWDA.AS;2025-02-10;15;99.50;EUR;0&#10;NVDA;2025-03-14;5;118.20;USD;1&#10;ITX.MC;2025-04-02;20;48.90;EUR;2"></textarea>
+          <textarea id="csv-paste" placeholder="Pega aquí un CSV de Trading 212, Trade Republic, Revolut, un JSON o líneas simples:&#10;IWDA.AS;2025-02-10;15;99.50;EUR;0&#10;NVDA;2025-03-14;5;118.20;USD;1&#10;ITX.MC;2025-04-02;20;48.90;EUR;2"></textarea>
         </div>
         <div class="flex-between mt-12">
           <span class="text-tiny" id="csv-status">Sube un archivo o pega texto para revisar las operaciones.</span>
