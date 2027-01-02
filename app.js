@@ -195,6 +195,9 @@
   let previewFilters = { side: "all", q: "" };
   let pendingScreenshots = [];
   let lastDeletedTrade = null;
+  let newsData = { updatedAt: null, articles: [], earnings: [], sectorCounts: {}, isLive: false };
+  let newsFilters = { scope: "sectors", topic: "Todas", q: "", earningsScope: "mine" };
+  let alertBannerDismissed = false;
   let toastTimer = null;
 
   function loadState() {
@@ -211,7 +214,15 @@
           theme: parsed.theme || "auto",
           privacy: !!parsed.privacy,
           isDemo: !!parsed.isDemo,
-          customAssets: parsed.customAssets || {}
+          customAssets: parsed.customAssets || {},
+          alertSettings: {
+            enabled: parsed.alertSettings?.enabled !== false,
+            defaultThreshold: Number(parsed.alertSettings?.defaultThreshold) || 5,
+            perTicker: parsed.alertSettings?.perTicker || {},
+            mutedTickers: Array.isArray(parsed.alertSettings?.mutedTickers) ? parsed.alertSettings.mutedTickers : [],
+            notifiedMap: parsed.alertSettings?.notifiedMap || {}
+          },
+          customEarnings: parsed.customEarnings || {}
         };
       }
     } catch (_) {}
@@ -224,7 +235,15 @@
       theme: "auto",
       privacy: false,
       isDemo: true,
-      customAssets: {}
+      customAssets: {},
+      alertSettings: {
+        enabled: true,
+        defaultThreshold: 5,
+        perTicker: { "CCCC": 10 },
+        mutedTickers: [],
+        notifiedMap: {}
+      },
+      customEarnings: {}
     };
   }
 
@@ -897,6 +916,7 @@
       portfolio: "Mi Cartera",
       compare: "Comparar Empresas",
       discover: "Descubrir",
+      news: "Noticias & Resultados",
       trades: "Compras e Importar"
     };
     document.getElementById("page-title").textContent = titles[tab] || "CarteraLab";
@@ -910,6 +930,7 @@
     if (currentTab === "portfolio") renderPortfolioView();
     else if (currentTab === "compare") renderCompareView();
     else if (currentTab === "discover") renderDiscoverView();
+    else if (currentTab === "news") renderNewsView();
     else if (currentTab === "trades") renderTradesView();
   }
 
@@ -1212,6 +1233,404 @@
         dateFormatter: fmtDateShort
       });
     }
+  }
+
+  /* ==================== DROP ALERTS & NOTIFICATIONS ==================== */
+  function getAlertThreshold(ticker) {
+    const sym = resolveTickerAlias(ticker);
+    const as = state.alertSettings || { defaultThreshold: 5, perTicker: {}, mutedTickers: [] };
+    if ((as.mutedTickers || []).includes(sym)) return null;
+    const custom = as.perTicker?.[sym];
+    return Number.isFinite(Number(custom)) && Number(custom) > 0 ? Number(custom) : (Number(as.defaultThreshold) || 5);
+  }
+
+  function computeDropAlerts(portfolio = null) {
+    const as = state.alertSettings || { enabled: true };
+    if (as.enabled === false) return [];
+    const p = portfolio || computePortfolio();
+    const hits = [];
+    p.holdings.forEach((h) => {
+      const th = getAlertThreshold(h.ticker);
+      if (th === null || h.dayPct === null) return;
+      if (h.dayPct <= -th) {
+        hits.push({
+          ticker: h.ticker,
+          name: h.meta.name,
+          dayPct: h.dayPct,
+          threshold: th,
+          severe: h.dayPct <= -10,
+          valueEur: h.valueEur,
+          price: h.price,
+          currency: h.currency
+        });
+      }
+    });
+    return hits.sort((a, b) => a.dayPct - b.dayPct);
+  }
+
+  function syncDropAlerts(triggerNative = false) {
+    const alerts = computeDropAlerts();
+    const navBadge = document.getElementById("nav-news-badge");
+    const mobBadge = document.getElementById("mob-news-badge");
+    if (navBadge) { navBadge.hidden = !alerts.length; navBadge.textContent = alerts.length; }
+    if (mobBadge) { mobBadge.hidden = !alerts.length; }
+
+    const banner = document.getElementById("drop-alert-banner");
+    if (banner) {
+      if (alerts.length && !alertBannerDismissed) {
+        const summary = alerts.slice(0, 3).map((a) => `${esc(a.ticker)} (${a.dayPct.toFixed(1)}%)`).join(" · ");
+        banner.hidden = false;
+        banner.innerHTML = `
+          <div><strong>⚠️ Alerta de caída (${alerts.length}):</strong> ${summary}${alerts.length > 3 ? ` y ${alerts.length - 3} más` : ""}</div>
+          <div class="flex-row">
+            <button type="button" class="btn-tiny btn-solid" id="alert-go-news" style="background:var(--red)">Ver en Noticias</button>
+            <button type="button" class="btn-tiny btn-ghost" id="alert-dismiss">Ocultar</button>
+          </div>
+        `;
+        document.getElementById("alert-go-news").onclick = () => switchTab("news");
+        document.getElementById("alert-dismiss").onclick = () => { alertBannerDismissed = true; banner.hidden = true; };
+      } else {
+        banner.hidden = true;
+      }
+    }
+
+    if (triggerNative && alerts.length && "Notification" in window && Notification.permission === "granted") {
+      const dayKey = (market.updatedAt || new Date().toISOString()).slice(0, 10);
+      const map = state.alertSettings.notifiedMap || {};
+      let changed = false;
+      alerts.forEach((a) => {
+        const k = `${a.ticker}|${dayKey}`;
+        if (map[k]) return;
+        try {
+          new Notification(`CarteraLab: ${a.name} (${a.ticker}) cae ${a.dayPct.toFixed(1)}%`, {
+            body: `Superó tu aviso de -${a.threshold}%. Precio actual: ${fmtMoney(a.price, a.currency)}.`,
+            icon: "./icon-192.png",
+            tag: k
+          });
+          map[k] = true;
+          changed = true;
+        } catch (_) {}
+      });
+      if (changed) {
+        state.alertSettings.notifiedMap = map;
+        saveState();
+      }
+    }
+    return alerts;
+  }
+
+  function googleCalendarUrl(ev) {
+    const d = (ev.date || "").replace(/-/g, "");
+    if (d.length !== 8) return "#";
+    const dtObj = new Date(ev.date + "T00:00:00Z");
+    dtObj.setUTCDate(dtObj.getUTCDate() + 1);
+    const dEnd = dtObj.toISOString().slice(0, 10).replace(/-/g, "");
+    const title = encodeURIComponent(`Resultados ${ev.name} (${ev.ticker}) ${ev.quarter || ""}`);
+    const details = encodeURIComponent(`Presentación de resultados ${ev.estimated ? "(fecha estimada)" : "(confirmada)"} — seguido desde CarteraLab.`);
+    return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${d}/${dEnd}&details=${details}`;
+  }
+
+  function timeAgoEs(iso) {
+    if (!iso) return "";
+    const diffMs = Date.now() - new Date(iso).getTime();
+    const mins = Math.max(1, Math.floor(diffMs / 60000));
+    if (mins < 60) return `hace ${mins} min`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `hace ${hrs} h`;
+    const days = Math.floor(hrs / 24);
+    return `hace ${days} d`;
+  }
+
+  /* ==================== NEWS, ALERTS & EARNINGS VIEW ==================== */
+  function renderNewsView() {
+    const el = document.getElementById("view-news");
+    const p = computePortfolio();
+    const ownedSet = new Set(p.holdings.map((h) => h.ticker));
+    const ownedSectors = new Set(p.holdings.map((h) => h.meta.sector));
+    const watchSet = new Set(state.watchlist || []);
+    const alerts = syncDropAlerts(false);
+    const as = state.alertSettings || { enabled: true, defaultThreshold: 5, perTicker: {}, mutedTickers: [] };
+    const notifPerm = ("Notification" in window) ? Notification.permission : "unsupported";
+
+    // Filter articles
+    const allArts = newsData.articles || [];
+    const scopedArts = allArts.filter((a) => {
+      const sym = resolveTickerAlias(a.ticker);
+      const rel = (a.related || []).map((r) => resolveTickerAlias(r));
+      const inMine = ownedSet.has(sym) || rel.some((r) => ownedSet.has(r));
+      const inWatch = watchSet.has(sym) || rel.some((r) => watchSet.has(r));
+      const inSector = inMine || ownedSectors.has(a.sector);
+      if (newsFilters.scope === "mine") return inMine;
+      if (newsFilters.scope === "sectors") return inSector;
+      if (newsFilters.scope === "watch") return inWatch;
+      return true;
+    });
+
+    const nq = newsFilters.q.trim().toLowerCase();
+    const filteredArts = scopedArts.filter((a) => {
+      if (newsFilters.topic !== "Todas" && a.topic !== newsFilters.topic) return false;
+      if (nq && !`${a.title} ${a.name} ${a.ticker} ${a.sector} ${a.summary}`.toLowerCase().includes(nq)) return false;
+      return true;
+    });
+
+    // Digest (last 24-48h for user's portfolio & sectors)
+    const digestPool = allArts.filter((a) => ownedSet.has(resolveTickerAlias(a.ticker)) || ownedSectors.has(a.sector));
+    const posCount = digestPool.filter((a) => a.sentiment === "pos").length;
+    const negCount = digestPool.filter((a) => a.sentiment === "neg").length;
+    const neuCount = digestPool.length - posCount - negCount;
+    const secTallies = {};
+    digestPool.forEach((a) => { secTallies[a.sector] = (secTallies[a.sector] || 0) + 1; });
+    const topSectorsTxt = Object.entries(secTallies).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} (${v})`).join(" · ") || "Sin datos aún";
+
+    // Merge earnings calendar (automatic + user custom dates)
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const earnMap = {};
+    (newsData.earnings || []).forEach((ev) => { earnMap[ev.ticker] = { ...ev }; });
+    Object.entries(state.customEarnings || {}).forEach(([sym, dStr]) => {
+      if (!dStr) return;
+      const meta = getAssetMeta(sym);
+      const days = Math.ceil((new Date(dStr + "T00:00:00Z") - new Date(todayStr + "T00:00:00Z")) / 86400000);
+      earnMap[sym] = { ticker: sym, name: meta.name, sector: meta.sector, date: dStr, estimated: false, daysAway: days, quarter: "" };
+    });
+    const allEarnings = Object.values(earnMap).filter((e) => e.daysAway >= -2).sort((a, b) => a.date.localeCompare(b.date));
+    const shownEarnings = newsFilters.earningsScope === "mine" ? allEarnings.filter((e) => ownedSet.has(resolveTickerAlias(e.ticker))) : allEarnings;
+    const nextEarn = allEarnings.find((e) => ownedSet.has(resolveTickerAlias(e.ticker))) || allEarnings[0];
+
+    const topics = ["Todas", "Resultados", "IA / Producto", "Regulación / Riesgo", "Dividendo / Recompra", "Acuerdo / M&A", "Analistas"];
+    const monthsEs = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+    el.innerHTML = `
+      <div class="grid-bento">
+        <div class="card digest-card">
+          <div class="card-header">
+            <div>
+              <span class="modal-kicker">Resumen diario (24h)</span>
+              <div class="card-title" style="font-size:18px;margin-top:2px">Lo clave para tus empresas y sectores</div>
+              <div class="card-subtitle">${newsData.updatedAt ? `Actualizado: ${new Date(newsData.updatedAt).toLocaleString("es-ES")}` : "Pendiente de la primera descarga de noticias."}</div>
+            </div>
+            <span class="badge badge-accent">${digestPool.length} titulares</span>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi-mini"><div class="kpi-mini-label">Sesgo favorable</div><div class="kpi-mini-val text-pos">🟢 ${posCount}</div></div>
+            <div class="kpi-mini"><div class="kpi-mini-label">Informativas</div><div class="kpi-mini-val">⚪ ${neuCount}</div></div>
+            <div class="kpi-mini"><div class="kpi-mini-label">Precaución</div><div class="kpi-mini-val text-neg">🔴 ${negCount}</div></div>
+            <div class="kpi-mini"><div class="kpi-mini-label">Próximo resultado</div><div class="kpi-mini-val" style="font-size:13.5px">${nextEarn ? `${esc(nextEarn.ticker)} · ${esc(fmtDateShort(nextEarn.date, true))}` : "—"}</div></div>
+          </div>
+          <div class="muted-box mt-12"><strong>Focos principales:</strong> ${esc(topSectorsTxt)}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🔔 Alertas de caída diaria</div>
+              <div class="card-subtitle">Aviso automático si alguna de tus acciones cae en el día</div>
+            </div>
+            <label class="flex-row text-tiny" style="font-weight:750;cursor:pointer">
+              <input type="checkbox" id="al-enabled" ${as.enabled !== false ? "checked" : ""}/> Activas
+            </label>
+          </div>
+          <div class="flex-row mb-12">
+            <span class="text-tiny" style="font-weight:700">Umbral general:</span>
+            <div class="seg-control">
+              ${[3, 5, 7, 10].map((v) => `<button type="button" class="seg-btn ${Number(as.defaultThreshold) === v ? "active" : ""}" data-alth="${v}">-${v}%</button>`).join("")}
+            </div>
+          </div>
+          <div class="flex-row mb-12">
+            ${notifPerm === "granted"
+              ? `<span class="badge badge-pos">Notificaciones permitidas ✓</span>`
+              : (notifPerm === "denied"
+                ? `<span class="badge badge-neg">Bloqueadas en el navegador</span>`
+                : `<button type="button" class="btn-secondary" id="al-req-perm">Activar avisos del navegador</button>`)}
+            <button type="button" class="btn-tiny btn-ghost" id="al-test-btn">Probar aviso</button>
+          </div>
+          ${alerts.length ? `
+            <div style="display:flex;flex-direction:column;gap:6px">
+              ${alerts.map((a) => `
+                <div class="trade-row" style="padding:8px 11px;border-color:rgba(225,29,72,.35)">
+                  <span><strong>${esc(a.ticker)}</strong> ${esc(a.name)}</span>
+                  <strong class="text-neg">${a.dayPct.toFixed(1)}% (umbral -${a.threshold}%)</strong>
+                </div>
+              `).join("")}
+            </div>
+          ` : `<div class="muted-box" style="font-size:12px">Ninguna posición cae por debajo de tu umbral hoy. <br/><em>Nota: al ser una web/PWA gratuita sin servidor push, los avisos saltan al abrir o refrescar la app.</em></div>`}
+
+          ${p.holdings.length ? `
+            <div class="divider"></div>
+            <div class="text-tiny mb-12" style="font-weight:700">Umbral personalizado por acción (ej. poner -10% o silenciar CCCC):</div>
+            <div class="flex-row" style="gap:6px">
+              <select id="al-tick-sel" class="filter-select" style="flex:1;min-width:110px">
+                ${p.holdings.map((h) => `<option value="${esc(h.ticker)}">${esc(h.ticker)} (actual: ${(as.mutedTickers || []).includes(h.ticker) ? "silenciada" : `-${getAlertThreshold(h.ticker)}%`})</option>`).join("")}
+              </select>
+              <select id="al-tick-val" class="filter-select">
+                <option value="default">General (-${as.defaultThreshold}%)</option>
+                <option value="3">-3%</option>
+                <option value="5">-5%</option>
+                <option value="7">-7%</option>
+                <option value="10">-10%</option>
+                <option value="15">-15%</option>
+                <option value="mute">Silenciar</option>
+              </select>
+              <button type="button" class="btn-secondary" id="al-tick-save">OK</button>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-header">
+          <div>
+            <div class="card-title">📅 Calendario de resultados</div>
+            <div class="card-subtitle">Próximas presentaciones de resultados (con botón para guardar en Google Calendar)</div>
+          </div>
+          <div class="seg-control">
+            <button type="button" class="seg-btn ${newsFilters.earningsScope === "mine" ? "active" : ""}" data-escope="mine">Mi cartera</button>
+            <button type="button" class="seg-btn ${newsFilters.earningsScope === "all" ? "active" : ""}" data-escope="all">Todo el radar</button>
+          </div>
+        </div>
+        ${shownEarnings.length ? `
+          <div class="grid-3">
+            ${shownEarnings.slice(0, 12).map((ev) => {
+              const parts = (ev.date || "").split("-").map(Number);
+              const day = parts[2] || "";
+              const mon = monthsEs[(parts[1] || 1) - 1] || "";
+              return `<div class="earnings-row">
+                <div class="flex-row" style="min-width:0;flex:1">
+                  <div class="earnings-date-box">
+                    <div class="earnings-date-day">${day}</div>
+                    <div class="earnings-date-mon">${mon}</div>
+                  </div>
+                  <div style="min-width:0">
+                    <div style="font-weight:780;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(ev.name)} <span class="text-tiny">${esc(ev.ticker)}</span></div>
+                    <div class="text-tiny">${ev.daysAway === 0 ? "Hoy" : (ev.daysAway > 0 ? `En ${ev.daysAway} días` : `Hace ${Math.abs(ev.daysAway)} d`)} · ${ev.estimated ? "Estimado" : "Confirmado"}</div>
+                  </div>
+                </div>
+                <a href="${googleCalendarUrl(ev)}" target="_blank" rel="noopener" class="btn-tiny btn-ghost" style="text-decoration:none">+ Cal</a>
+              </div>`;
+            }).join("")}
+          </div>
+        ` : `<div class="muted-box">No hay fechas de resultados próximas para este filtro.</div>`}
+        <div class="flex-row mt-12">
+          <input id="earn-add-ticker" class="filter-select" placeholder="Ticker (ej: GOOGL)" style="width:130px"/>
+          <input id="earn-add-date" class="filter-select" type="date"/>
+          <button type="button" class="btn-secondary" id="earn-add-btn">Guardar fecha confirmada</button>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-header">
+          <div>
+            <div class="card-title">📰 Noticias filtradas (${filteredArts.length})</div>
+            <div class="card-subtitle">Actualización automática cada 24h desde fuentes públicas de mercado</div>
+          </div>
+        </div>
+        <div class="chips-row mb-12">
+          ${[["mine", "Mi cartera"], ["sectors", "Mis sectores"], ["watch", "Watchlist"], ["all", "Todo"]].map(([k, l]) =>
+            `<button type="button" class="chip ${newsFilters.scope === k ? "active" : ""}" data-nscope="${k}">${l}</button>`
+          ).join("")}
+        </div>
+        <div class="flex-row mb-12">
+          <div class="search-bar" style="min-width:200px">
+            <span>🔍</span>
+            <input id="news-q" type="text" value="${esc(newsFilters.q)}" placeholder="Buscar por empresa, sector o tema (ej: IA, Ozempic, Moncler)..."/>
+          </div>
+          <div class="chips-row">
+            ${topics.map((tp) => `<button type="button" class="chip ${newsFilters.topic === tp ? "active" : ""}" data-ntopic="${esc(tp)}">${esc(tp)}</button>`).join("")}
+          </div>
+        </div>
+
+        ${filteredArts.length ? `
+          <div class="grid-3">
+            ${filteredArts.slice(0, 60).map((a) => {
+              const sentCls = a.sentiment === "pos" ? "badge-pos" : (a.sentiment === "neg" ? "badge-neg" : "badge-neutral");
+              const sentLbl = a.sentiment === "pos" ? "Positiva" : (a.sentiment === "neg" ? "Ojo" : "Neutra");
+              return `<article class="news-card">
+                <div class="flex-between">
+                  <span class="badge badge-accent">${esc(a.ticker)} · ${esc(a.sector)}</span>
+                  <span class="badge ${sentCls}">${sentLbl}</span>
+                </div>
+                <a class="news-title" href="${esc(a.link)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+                <p class="news-summary">${esc(a.summary)}</p>
+                <div class="news-footer">
+                  <span>${esc(a.topic)} · ${esc(a.source)}</span>
+                  <span>${timeAgoEs(a.publishedAt)}</span>
+                </div>
+              </article>`;
+            }).join("")}
+          </div>
+        ` : `<div class="muted-box">No hay noticias para este filtro todavía. Prueba con <strong>Mis sectores</strong> o <strong>Todo</strong>.</div>`}
+      </div>
+    `;
+
+    // Wire events
+    document.getElementById("al-enabled").onchange = (e) => {
+      state.alertSettings.enabled = e.target.checked;
+      saveState();
+      syncDropAlerts(false);
+      renderNewsView();
+    };
+    el.querySelectorAll("[data-alth]").forEach((b) => b.onclick = () => {
+      state.alertSettings.defaultThreshold = Number(b.dataset.alth);
+      saveState();
+      syncDropAlerts(false);
+      renderNewsView();
+      showToast(`Umbral general fijado en -${b.dataset.alth}%`);
+    });
+    const reqBtn = document.getElementById("al-req-perm");
+    if (reqBtn) reqBtn.onclick = async () => {
+      if (!("Notification" in window)) return showToast("Este navegador no soporta notificaciones");
+      const res = await Notification.requestPermission();
+      renderNewsView();
+      if (res === "granted") {
+        showToast("Notificaciones activadas ✓");
+        syncDropAlerts(true);
+      } else {
+        showToast("Permiso no concedido");
+      }
+    };
+    document.getElementById("al-test-btn").onclick = () => {
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification("CarteraLab · Aviso de prueba", {
+          body: "Si alguna acción cae por debajo de tu umbral, te avisaré así al abrir la app.",
+          icon: "./icon-192.png"
+        });
+      }
+      showToast("Alerta de prueba enviada (simula caída -5%) 🔔");
+    };
+    const saveTickBtn = document.getElementById("al-tick-save");
+    if (saveTickBtn) saveTickBtn.onclick = () => {
+      const tk = document.getElementById("al-tick-sel").value;
+      const val = document.getElementById("al-tick-val").value;
+      state.alertSettings.mutedTickers = (state.alertSettings.mutedTickers || []).filter((x) => x !== tk);
+      if (val === "default") { delete state.alertSettings.perTicker[tk]; }
+      else if (val === "mute") { state.alertSettings.mutedTickers.push(tk); delete state.alertSettings.perTicker[tk]; }
+      else { state.alertSettings.perTicker[tk] = Number(val); }
+      saveState();
+      syncDropAlerts(false);
+      renderNewsView();
+      showToast(`Regla actualizada para ${tk}`);
+    };
+
+    el.querySelectorAll("[data-escope]").forEach((b) => b.onclick = () => { newsFilters.earningsScope = b.dataset.escope; renderNewsView(); });
+    document.getElementById("earn-add-btn").onclick = () => {
+      const tk = resolveTickerAlias(document.getElementById("earn-add-ticker").value);
+      const dt = document.getElementById("earn-add-date").value;
+      if (!tk || !dt) return showToast("Pon un ticker y una fecha");
+      state.customEarnings[tk] = dt;
+      saveState();
+      renderNewsView();
+      showToast(`Fecha de resultados guardada para ${tk}`);
+    };
+
+    el.querySelectorAll("[data-nscope]").forEach((b) => b.onclick = () => { newsFilters.scope = b.dataset.nscope; renderNewsView(); });
+    el.querySelectorAll("[data-ntopic]").forEach((b) => b.onclick = () => { newsFilters.topic = b.dataset.ntopic; renderNewsView(); });
+    const nqEl = document.getElementById("news-q");
+    if (nqEl) nqEl.oninput = () => {
+      newsFilters.q = nqEl.value;
+      const pos = nqEl.selectionStart;
+      renderNewsView();
+      const next = document.getElementById("news-q");
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    };
   }
 
   /* ==================== COMPARE VIEW ==================== */
@@ -3154,9 +3573,20 @@
       navigator.serviceWorker.register("./sw.js").catch(() => {});
     }
 
+    try {
+      const nResp = await fetch("./news-data.json?t=" + Date.now());
+      if (nResp.ok) {
+        const nData = await nResp.json();
+        if (nData && Array.isArray(nData.articles)) {
+          newsData = { ...nData, isLive: true };
+        }
+      }
+    } catch (_) {}
+
     migrateStateTrades();
     await refreshExcelCounts();
     applyChrome();
+    syncDropAlerts(true);
     renderPortfolioView();
   }
 

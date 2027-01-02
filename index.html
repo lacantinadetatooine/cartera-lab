@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=12">
+  <link rel="stylesheet" href="./styles.css?v=13">
 </head>
 <body>
   <!-- Ambient Liquid Mesh Backdrop -->
@@ -43,6 +43,7 @@
         <button class="nav-pill active" data-tab="portfolio">Cartera</button>
         <button class="nav-pill" data-tab="compare">Comparar</button>
         <button class="nav-pill" data-tab="discover">Descubrir</button>
+        <button class="nav-pill" data-tab="news">Noticias<span class="tab-badge" id="nav-news-badge" hidden></span></button>
         <button class="nav-pill" data-tab="trades">Compras</button>
       </nav>
 
@@ -78,19 +79,23 @@
       </div>
     </div>
 
+    <!-- Alert Banner (Drop alerts -5% / -10%) -->
+    <div class="alert-banner" id="drop-alert-banner" hidden></div>
+
     <!-- Main Views -->
     <main class="app-main" id="app-main">
       <section class="view active" id="view-portfolio" aria-label="Resumen de cartera"></section>
       <section class="view" id="view-compare" aria-label="Comparativa de empresas"></section>
       <section class="view" id="view-discover" aria-label="Descubrir nuevas empresas"></section>
+      <section class="view" id="view-news" aria-label="Noticias y calendario de resultados"></section>
       <section class="view" id="view-trades" aria-label="Gestión de compras e importación"></section>
     </main>
 
     <!-- Floating Liquid Glass Tab Bar (Mobile) -->
     <nav class="tab-bar-wrap" aria-label="Navegación móvil">
-      <div class="tab-bar">
+      <div class="tab-bar tab-bar-5">
         <button class="tab-btn active" data-tab="portfolio" aria-label="Cartera">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/>
             <path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/>
             <path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/>
@@ -98,7 +103,7 @@
           <span>Cartera</span>
         </button>
         <button class="tab-btn" data-tab="compare" aria-label="Comparar">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 3v18h18"/>
             <path d="m7 14 4-4 4 3 5-6"/>
             <path d="m7 18 4-2 4-5 5 2"/>
@@ -106,14 +111,24 @@
           <span>Comparar</span>
         </button>
         <button class="tab-btn" data-tab="discover" aria-label="Descubrir">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9"/>
             <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
           </svg>
           <span>Descubrir</span>
         </button>
+        <button class="tab-btn" data-tab="news" aria-label="Noticias" style="position:relative">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/>
+            <path d="M18 14h-8"/>
+            <path d="M15 18h-5"/>
+            <path d="M10 6h8v4h-8V6Z"/>
+          </svg>
+          <span>Noticias</span>
+          <span class="tab-badge-dot" id="mob-news-badge" hidden></span>
+        </button>
         <button class="tab-btn" data-tab="trades" aria-label="Compras">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
             <polyline points="14 2 14 8 20 8"/>
             <line x1="8" y1="13" x2="16" y2="13"/>
@@ -159,7 +174,7 @@
     <button id="toast-action" class="toast-action" hidden>Deshacer</button>
   </div>
 
-  <script src="./charts.js?v=12"></script>
-  <script src="./app.js?v=12"></script>
+  <script src="./charts.js?v=13"></script>
+  <script src="./app.js?v=13"></script>
 </body>
 </html>

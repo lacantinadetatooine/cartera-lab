@@ -1,0 +1,38 @@
+name: "📰 Actualizar noticias y calendario resultados (24h)"
+
+on:
+  schedule:
+    # Todos los días a las 07:00 UTC (~08:00 CET)
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-news-data:
+    name: "Actualizar noticias y resultados (Yahoo Finance)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "📥 Descargar repositorio"
+        uses: actions/checkout@v4
+
+      - name: "🐍 Preparar Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: "📰 Consultar noticias y generar news-data.json"
+        run: python scripts/update_news.py
+
+      - name: "💾 Guardar news-data.json"
+        run: |
+          if git diff --quiet news-data.json 2>/dev/null && [ -z "$(git status --porcelain news-data.json)" ]; then
+            echo "Sin cambios en noticias."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add news-data.json
+          git commit -m "📰 Actualizar noticias 24h ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+          git push
